@@ -21,7 +21,7 @@ export function AppTabs<T extends string | number>({ tabs, value, onChange, clas
         return (
           <TouchableOpacity
             key={tab.value}
-            className={`flex-1 items-center justify-center min-h-[44px] px-1 rounded-[18px] ${
+            className={`grow items-center justify-center min-h-[44px] px-2 rounded-[18px] ${
               isSelected ? "bg-primary/15" : ""
             }`}
             onPress={() => onChange(tab.value)}

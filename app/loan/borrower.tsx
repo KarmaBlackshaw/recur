@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import { FlatList } from "react-native";
+import React, { useMemo, useRef, useState } from "react";
+import { FlatList, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
@@ -12,16 +12,22 @@ import { AppHeroCard, type HeroTone } from "@/components/ui/AppHeroCard";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppFormHeader } from "@/components/ui/AppFormHeader";
 import { AppTabs } from "@/components/ui/AppTabs";
+import { Ionicon } from "@/components/ui/Ionicon";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { EmptyState } from "@/components/EmptyState";
 import { AddLoanFab } from "@/components/loans/AddLoanFab";
 import { LoanRow } from "@/components/loans/LoanRow";
+import { LoanSortSheet, type LoanSortSheetRef } from "@/components/loans/LoanSortSheet";
 import { RepaymentRow } from "@/components/loans/RepaymentRow";
 import { colors } from "@/constants/theme";
+import { LOAN_SORTS } from "@/constants/loans";
+import { PREF_BORROWER_LOAN_SORT } from "@/constants/preferences";
+import { getPreference, setPreference } from "@/db/preferences";
 import { formatAmount } from "@/utils/formatAmount";
 import { useRevertRepayment } from "@/utils/loans/useRevertRepayment";
 import { useRefreshControl } from "@/utils/useRefreshControl";
-import type { Loan, TOption, TRepayment } from "@/types";
+import { useAsyncEffect } from "@/utils/useAsyncEffect";
+import type { Loan, TLoanSort, TOption, TRepayment } from "@/types";
 
 type Tab = "all" | "active" | "settled" | "payments";
 
@@ -51,14 +57,19 @@ export default function BorrowerLoansScreen() {
   const accounts = useAccounts();
   const refreshControl = useRefreshControl();
   const today = dayjs().format("YYYY-MM-DD");
+  const sortSheetRef = useRef<LoanSortSheetRef>(null);
+  const [sort, setSort] = useState<TLoanSort>("newest");
+
+  useAsyncEffect(async function* () {
+    const saved = await getPreference(PREF_BORROWER_LOAN_SORT);
+    yield;
+    setSort(LOAN_SORTS.find(({ value }) => value === saved)?.value ?? "newest");
+  }, []);
 
   const { active, settled } = useMemo(() => {
     const own = loans.loans.filter(({ borrower }) => borrower === name);
     const [settledLoans, activeLoans] = partition(own, ({ id }) => loans.summaries[id]?.isSettled === true);
-    return {
-      active: orderBy(activeLoans, "lentAt", "asc"),
-      settled: orderBy(settledLoans, ({ id }) => loans.summaries[id]?.settledAt ?? "", "desc"),
-    };
+    return { active: activeLoans, settled: settledLoans };
   }, [loans.loans, loans.summaries, name]);
 
   const payments = useMemo(
@@ -94,12 +105,30 @@ export default function BorrowerLoansScreen() {
     ? { overline: "Collected", tone: "paid" }
     : { overline: "Owes you", tone: "secondary" };
   const rows: Record<Tab, TBorrowerRow[]> = {
-    all: orderBy([...active, ...settled], "lentAt", "desc").map((loan) => ({ kind: "loan", key: loan.id, loan })),
-    active: active.map((loan) => ({ kind: "loan", key: loan.id, loan })),
-    settled: settled.map((loan) => ({ kind: "loan", key: loan.id, loan })),
+    all: sortLoans([...active, ...settled]).map((loan) => ({ kind: "loan", key: loan.id, loan })),
+    active: sortLoans(active).map((loan) => ({ kind: "loan", key: loan.id, loan })),
+    settled: sortLoans(settled).map((loan) => ({ kind: "loan", key: loan.id, loan })),
     payments: payments.map((repayment) => ({ kind: "repayment", key: `repayment:${repayment.id}`, repayment })),
   };
   const tabs = TABS.map((option) => ({ ...option, label: `${option.label} · ${rows[option.value].length}` }));
+
+  function sortLoans(list: Loan[]) {
+    const lentOrder = sort === "oldest" ? "asc" : "desc";
+    const isSettled = ({ id }: Loan) => loans.summaries[id]?.isSettled === true;
+    if (sort === "activeFirst" || sort === "settledFirst") {
+      return orderBy(list, [isSettled, "lentAt"], [sort === "settledFirst" ? "desc" : "asc", lentOrder]);
+    }
+    return orderBy(list, "lentAt", lentOrder);
+  }
+
+  async function changeSort(next: TLoanSort) {
+    setSort(next);
+    try {
+      await setPreference(PREF_BORROWER_LOAN_SORT, next);
+    } catch (err) {
+      console.error("Saving loan sort failed", err);
+    }
+  }
 
   function recordPayment() {
     if (active.length === 1) {
@@ -131,7 +160,21 @@ export default function BorrowerLoansScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-background">
-      <AppFormHeader title={name} />
+      <AppFormHeader
+        title={name}
+        right={
+          tab !== "payments" && (
+            <TouchableOpacity
+              onPress={() => sortSheetRef.current?.present()}
+              className="w-11 h-11 items-center justify-center"
+              accessibilityRole="button"
+              accessibilityLabel="Sort loans"
+            >
+              <Ionicon name="swap-vertical" size={20} color={colors.secondary} />
+            </TouchableOpacity>
+          )
+        }
+      />
 
       <FlatList
         data={rows[tab]}
@@ -162,6 +205,7 @@ export default function BorrowerLoansScreen() {
       />
 
       <AddLoanFab borrower={name} />
+      <LoanSortSheet ref={sortSheetRef} value={sort} onChange={changeSort} />
     </SafeAreaView>
   );
 }

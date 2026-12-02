@@ -9,3 +9,4 @@ export const PREF_REMINDER_TIME = "reminderTime";
 // App lock stays on this phone: it isn't in backups (BACKUP_PREFERENCE_KEYS), since another phone may have no screen lock.
 export const PREF_APP_LOCK_ENABLED = "appLockEnabled";
 export const PREF_APP_LOCK_AFTER_MINUTES = "appLockAfterMinutes";
+export const PREF_BORROWER_LOAN_SORT = "borrowerLoanSort";

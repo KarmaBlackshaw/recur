@@ -45,6 +45,7 @@ const BACKUP_PREFERENCE_KEYS = [
   'notificationsEnabled',
   'homeCollapsedBands',
   'accountsGroupByBank',
+  'borrowerLoanSort',
 ];
 
 const NOT_A_BACKUP = "This file isn't a Recur backup.";

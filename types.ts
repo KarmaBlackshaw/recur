@@ -12,6 +12,7 @@ export type ActivitySegment = "all" | "paid" | "charged" | "income" | "transfers
 export type Period = "month" | "year";
 export type MoneyFlow = "income" | "expenses";
 export type StatsView = "donut" | "trend";
+export type TLoanSort = "newest" | "oldest" | "activeFirst" | "settledFirst";
 
 export interface TOption<T> {
   label: string;

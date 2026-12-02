@@ -22,6 +22,8 @@ import { CASH_ACCOUNT_ID } from '@/constants/accounts';
 import { PREF_LAST_BACKUP_AT } from '@/constants/preferences';
 import { LOGO_DIR } from '@/utils/accountLogo/logoDir';
 import { resolveAccountLogo } from '@/utils/accountLogo/resolveAccountLogo';
+import { newLoanPhotoPath } from '@/utils/loanPhotos/newLoanPhotoPath';
+import { resolveLoanPhoto } from '@/utils/loanPhotos/resolveLoanPhoto';
 import {
   TRANSACTION_KIND_LABEL,
   LOAN_INTEREST_TYPE_LABEL,
@@ -34,7 +36,7 @@ import {
   type TransferTemplate,
 } from '@/types';
 
-const BACKUP_VERSION = 10;
+const BACKUP_VERSION = 11;
 
 // The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
 const BACKUP_PREFERENCE_KEYS = [
@@ -55,8 +57,14 @@ interface BackupLogo {
   data: string; // base64 file contents
 }
 
+interface BackupLoanPhoto {
+  loanId: string;
+  filename: string;
+  data: string; // base64 file contents
+}
+
 interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
   exportedAt: string;
   expenses: Expense[];
   categories: string[];
@@ -69,6 +77,7 @@ interface BackupFile {
   transferTemplates?: TransferTemplate[];
   preferences?: Record<string, string>;
   logos?: BackupLogo[];
+  loanPhotos?: BackupLoanPhoto[];
 }
 
 type BackupContents = Required<Omit<BackupFile, 'version' | 'exportedAt'>>;
@@ -78,7 +87,7 @@ type TBackupTransaction = Omit<AccountTransaction, 'reversesId' | 'repaymentId'>
   repaymentId?: string | null;
 };
 
-type TBackupLoan = Omit<Loan, 'revertedAt'> & { revertedAt?: string | null };
+type TBackupLoan = Omit<Loan, 'revertedAt' | 'photos'> & { revertedAt?: string | null; photos?: string[] };
 
 export interface ImportSummary {
   added: {
@@ -176,6 +185,7 @@ function isValidLoan(value: unknown): value is TBackupLoan {
     typeof value.createdAt !== 'string' ||
     typeof value.principal !== 'number' ||
     !isOptionalString(value.revertedAt) ||
+    (value.photos !== undefined && !isArrayOf(value.photos, isString)) ||
     !isRecord(value.interest) ||
     typeof value.interest.type !== 'string' ||
     !LOAN_INTEREST_TYPES.includes(value.interest.type)
@@ -241,6 +251,15 @@ function isValidLogo(value: unknown): value is BackupLogo {
   );
 }
 
+function isValidLoanPhoto(value: unknown): value is BackupLoanPhoto {
+  return (
+    isRecord(value) &&
+    typeof value.loanId === 'string' &&
+    typeof value.filename === 'string' &&
+    typeof value.data === 'string'
+  );
+}
+
 function parseBackup(content: string): BackupContents {
   let parsed: unknown;
   try {
@@ -269,6 +288,7 @@ function parseBackup(content: string): BackupContents {
   const transferTemplates = parsed.transferTemplates ?? [];
   const preferences = parsed.preferences ?? {};
   const logos = parsed.logos ?? [];
+  const loanPhotos = parsed.loanPhotos ?? [];
   if (
     !isArrayOf(expenses, isValidExpense) ||
     !Array.isArray(categories) ||
@@ -280,7 +300,8 @@ function parseBackup(content: string): BackupContents {
     !isArrayOf(cardBills, isValidCardBill) ||
     !isArrayOf(transferTemplates, isValidTransferTemplate) ||
     !isValidPreferences(preferences) ||
-    !isArrayOf(logos, isValidLogo)
+    !isArrayOf(logos, isValidLogo) ||
+    !isArrayOf(loanPhotos, isValidLoanPhoto)
   ) {
     throw new Error(DAMAGED_BACKUP);
   }
@@ -295,12 +316,13 @@ function parseBackup(content: string): BackupContents {
       reversesId: transaction.reversesId ?? null,
       repaymentId: transaction.repaymentId ?? null,
     })),
-    loans: loans.map((loan) => ({ ...loan, revertedAt: loan.revertedAt ?? null })),
+    loans: loans.map((loan) => ({ ...loan, revertedAt: loan.revertedAt ?? null, photos: loan.photos ?? [] })),
     months,
     cardBills,
     transferTemplates,
     preferences,
     logos,
+    loanPhotos,
   };
 }
 
@@ -371,6 +393,53 @@ async function restoreLogos(
   });
 }
 
+async function readLoanPhotos(loans: Loan[]): Promise<BackupLoanPhoto[]> {
+  const photos: BackupLoanPhoto[] = [];
+  for (const loan of loans) {
+    for (const filename of loan.photos) {
+      try {
+        const data = await FileSystem.readAsStringAsync(resolveLoanPhoto(filename), {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        photos.push({ loanId: loan.id, filename, data });
+      } catch {
+        // The photo file is gone or unreadable: the loan is still exported, just without it.
+      }
+    }
+  }
+  return photos;
+}
+
+// Like logos: only loans new to this device get their photos, written first under fresh names and tracked in
+// `written` so a failed import can delete them. A photo the backup has no file for is dropped from its loan.
+async function restoreLoanPhotos(
+  loans: Loan[],
+  photos: BackupLoanPhoto[],
+  existingLoanIds: Set<string>,
+  written: string[],
+): Promise<Loan[]> {
+  const restored: Loan[] = [];
+  for (const loan of loans) {
+    if (existingLoanIds.has(loan.id)) {
+      restored.push(loan);
+      continue;
+    }
+    const names: string[] = [];
+    for (const filename of loan.photos) {
+      const photo = photos.find((p) => p.loanId === loan.id && p.filename === filename);
+      if (!photo) {
+        continue;
+      }
+      const { name, path } = await newLoanPhotoPath(photo.filename);
+      written.push(path);
+      await FileSystem.writeAsStringAsync(path, photo.data, { encoding: FileSystem.EncodingType.Base64 });
+      names.push(name);
+    }
+    restored.push({ ...loan, photos: names });
+  }
+  return restored;
+}
+
 async function deleteFiles(paths: string[]): Promise<void> {
   await Promise.all(paths.map((path) => FileSystem.deleteAsync(path, { idempotent: true })));
 }
@@ -392,6 +461,7 @@ export async function exportBackup(): Promise<void> {
   const transferTemplates = await getAllTransferTemplates();
   const preferences = await readPreferences();
   const logos = await readLogos(accounts);
+  const loanPhotos = await readLoanPhotos(loans);
 
   const backup: BackupFile = {
     version: BACKUP_VERSION,
@@ -407,6 +477,7 @@ export async function exportBackup(): Promise<void> {
     transferTemplates,
     preferences,
     logos,
+    loanPhotos,
   };
 
   const dateSlug = new Date().toISOString().slice(0, 10);
@@ -423,7 +494,7 @@ export async function exportBackup(): Promise<void> {
 }
 
 // Merges a backup into this device, all or nothing: every row goes in through one transaction, and anything
-// that throws rolls it back and deletes the logos it wrote. Rows already here are kept as they are.
+// that throws rolls it back and deletes the logos and loan photos it wrote. Rows already here are kept as they are.
 export async function importBackup(): Promise<ImportSummary | null> {
   const result = await pickDocument({
     type: 'application/json',
@@ -436,13 +507,14 @@ export async function importBackup(): Promise<ImportSummary | null> {
 
   const backup = parseBackup(await FileSystem.readAsStringAsync(result.assets[0].uri));
 
-  const [existingExpenses, existingCategories, existingIncomeCategories, existingAccounts, existingTemplates] =
+  const [existingExpenses, existingCategories, existingIncomeCategories, existingAccounts, existingTemplates, existingLoans] =
     await Promise.all([
       getAllExpenses(),
       getAllCategories(),
       getAllCategories('income'),
       getAllAccounts(),
       getAllTransferTemplates(),
+      getAllLoans(),
     ]);
   const existingCategorySet = new Set(existingCategories);
   // Template names are unique, ignoring case, like the template form enforces.
@@ -467,10 +539,12 @@ export async function importBackup(): Promise<ImportSummary | null> {
     alreadyHere: 0,
     unlinked: 0,
   };
-  const writtenLogos: string[] = [];
+  const writtenFiles: string[] = [];
 
   try {
-    const accounts = await restoreLogos(backup.accounts, backup.logos, existingAccountIds, writtenLogos);
+    const accounts = await restoreLogos(backup.accounts, backup.logos, existingAccountIds, writtenFiles);
+    const existingLoanIds = new Set(existingLoans.map((l) => l.id));
+    const loans = await restoreLoanPhotos(backup.loans, backup.loanPhotos, existingLoanIds, writtenFiles);
 
     const db = await getDB();
     await withWriteTransaction(db, async (txn) => {
@@ -494,7 +568,7 @@ export async function importBackup(): Promise<ImportSummary | null> {
           tally(summary, 'accounts', changes);
         }
       }
-      for (const loan of backup.loans) {
+      for (const loan of loans) {
         tally(summary, 'loans', await insertLoanWithId(loan, txn));
       }
       // A month's payments restore as one set, and only when this device has none for that month: adding them next
@@ -564,9 +638,9 @@ export async function importBackup(): Promise<ImportSummary | null> {
     });
   } catch (error) {
     try {
-      await deleteFiles(writtenLogos);
+      await deleteFiles(writtenFiles);
     } catch (cleanupError) {
-      console.error('Removing restored logos failed', cleanupError);
+      console.error('Removing restored files failed', cleanupError);
     }
     throw error;
   }

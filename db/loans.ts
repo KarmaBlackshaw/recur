@@ -12,11 +12,16 @@ import type { AccountTransaction, Loan, LoanExcessInput, LoanInput, LoanPaymentI
 interface LoanRow {
   id: string; borrower: string; principal: number; account_id: string | null; lent_at: string;
   interest_type: string; interest_value: number | null; note: string | null; created_at: string;
-  reverted_at: string | null;
+  reverted_at: string | null; photos: string;
 }
 
 const COLUMNS =
-  "id, borrower, principal, account_id, lent_at, interest_type, interest_value, note, created_at, reverted_at";
+  "id, borrower, principal, account_id, lent_at, interest_type, interest_value, note, created_at, reverted_at, photos";
+
+function parsePhotos(raw: string): string[] {
+  const value: unknown = JSON.parse(raw);
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : [];
+}
 
 function toLoan(r: LoanRow): Loan {
   return {
@@ -29,6 +34,7 @@ function toLoan(r: LoanRow): Loan {
     note: r.note,
     createdAt: r.created_at,
     revertedAt: r.reverted_at,
+    photos: parsePhotos(r.photos),
   };
 }
 
@@ -60,12 +66,12 @@ export async function getAll(): Promise<Loan[]> {
 
 export async function insert(input: LoanInput): Promise<Loan> {
   const db = await getDB();
-  const loan: Loan = { ...input, id: newId(), createdAt: new Date().toISOString(), revertedAt: null };
+  const loan: Loan = { ...input, id: newId(), createdAt: new Date().toISOString(), revertedAt: null, photos: [] };
   const { type: interestType, value: interestValue } = fromLoanInterest(loan.interest);
   await withWriteTransaction(db, async (txn) => {
     await txn.runAsync(
-      `INSERT INTO loans (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [loan.id, loan.borrower, loan.principal, loan.accountId, loan.lentAt, interestType, interestValue, loan.note, loan.createdAt, loan.revertedAt]
+      `INSERT INTO loans (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [loan.id, loan.borrower, loan.principal, loan.accountId, loan.lentAt, interestType, interestValue, loan.note, loan.createdAt, loan.revertedAt, "[]"]
     );
     await writeLoanOut(txn, loan);
   });
@@ -130,10 +136,15 @@ export async function insertWithId(l: Loan, db?: SQLiteDatabase): Promise<number
   const conn = db ?? (await getDB());
   const { type: interestType, value: interestValue } = fromLoanInterest(l.interest);
   const result = await conn.runAsync(
-    `INSERT OR IGNORE INTO loans (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [l.id, l.borrower, l.principal, l.accountId, l.lentAt, interestType, interestValue, l.note ?? null, l.createdAt, l.revertedAt ?? null]
+    `INSERT OR IGNORE INTO loans (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [l.id, l.borrower, l.principal, l.accountId, l.lentAt, interestType, interestValue, l.note ?? null, l.createdAt, l.revertedAt ?? null, JSON.stringify(l.photos)]
   );
   return result.changes;
+}
+
+export async function setPhotos(id: string, photos: string[]): Promise<void> {
+  const db = await getDB();
+  await db.runAsync("UPDATE loans SET photos = ? WHERE id = ?", [JSON.stringify(photos), id]);
 }
 
 export async function revert(id: string, reversals: Omit<AccountTransaction, "id">[], revertedAt: string): Promise<void> {

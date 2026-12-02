@@ -1,7 +1,7 @@
 import React from "react";
 import { AppListRow } from "@/components/ui/AppListRow";
 import { formatAmount } from "@/utils/formatAmount";
-import { formatLoanAge } from "@/utils/loans/formatLoanAge";
+import { formatDateAgo } from "@/utils/dates/formatDateAgo";
 import { formatLoanInterest } from "@/utils/loans/formatLoanInterest";
 import { useAccounts } from "@/context/AccountContext";
 import { EXISTING_LOAN } from "@/constants/loans";
@@ -21,15 +21,14 @@ export function LoanRow({ loan, summary, today, title = loan.note || loan.borrow
   const { nameOf } = useAccounts();
   const { borrower, lentAt, interest } = loan;
   const { isSettled, balance, paidTotal, settledAt } = summary;
-  const age = formatLoanAge(lentAt, isSettled ? (settledAt ?? today) : today);
+  const dateAgo = formatDateAgo(isSettled ? (settledAt ?? lentAt) : lentAt, today);
   const lentFrom = loan.accountId == null ? EXISTING_LOAN : nameOf(loan.accountId);
   const meta = isSettled ? "Settled" : `${lentFrom} · ${formatLoanInterest(interest)}`;
-  const caption = isSettled ? `ran ${age}` : age;
   const amount = formatAmount(isSettled ? paidTotal : balance);
   const name = title === borrower ? borrower : `${borrower}, ${title}`;
   const label = isSettled
-    ? `${name}, settled, paid ${amount} over ${age}`
-    : `${name}, owes ${amount}, ${age}`;
+    ? `${name}, settled, paid ${amount}, settled ${dateAgo}`
+    : `${name}, owes ${amount}, lent ${dateAgo}`;
 
   return (
     <AppListRow
@@ -39,7 +38,7 @@ export function LoanRow({ loan, summary, today, title = loan.note || loan.borrow
       meta={meta}
       amount={amount}
       amountTone={isSettled ? "positive" : "neutral"}
-      caption={caption}
+      caption={dateAgo}
       onPress={onPress}
       accessibilityLabel={label}
       accessibilityHint="Opens loan details"

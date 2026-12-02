@@ -11,7 +11,10 @@ import {
   remove as removeLoan,
   insertPayments,
   revert,
+  setPhotos,
 } from "@/db/loans";
+import { saveLoanPhoto } from "@/utils/loanPhotos/saveLoanPhoto";
+import { deleteLoanPhotos } from "@/utils/loanPhotos/deleteLoanPhotos";
 import { remove as removeTransactions, updateLoanPayment } from "@/db/accountTransactions";
 import { useAccounts } from "@/context/AccountContext";
 import { buildReversal } from "@/utils/reversals/buildReversal";
@@ -62,6 +65,8 @@ interface LoanContextValue {
   addLoan: (input: LoanInput) => Promise<void>;
   updateLoan: (id: string, input: LoanInput) => Promise<void>;
   deleteLoan: (id: string) => Promise<void>;
+  addPhotos: (id: string, pickedUris: string[]) => Promise<void>;
+  removePhoto: (id: string, name: string) => Promise<void>;
   recordPayments: (payments: LoanPaymentInput[], excess?: LoanExcessInput) => Promise<void>;
   updatePayment: (txnId: string, p: LoanPaymentInput) => Promise<void>;
   deletePayment: (txnId: string) => Promise<void>;
@@ -186,9 +191,41 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     if (error) {
       throw error;
     }
+    const photos = state.loans.find((l) => l.id === id)?.photos ?? [];
     await removeLoan(id);
     await accounts.reload();
     dispatch({ type: "REMOVE_LOAN", payload: id });
+    await deleteLoanPhotos(photos);
+  });
+
+  const addPhotos = useMemoizedFn(async (id: string, pickedUris: string[]) => {
+    const loan = state.loans.find((l) => l.id === id);
+    if (!loan) {
+      throw new Error("Loan not found");
+    }
+    const saved: string[] = [];
+    try {
+      for (const uri of pickedUris) {
+        saved.push(await saveLoanPhoto(uri));
+      }
+      const photos = [...loan.photos, ...saved];
+      await setPhotos(id, photos);
+      dispatch({ type: "UPDATE_LOAN", payload: { ...loan, photos } });
+    } catch (error) {
+      await deleteLoanPhotos(saved);
+      throw error;
+    }
+  });
+
+  const removePhoto = useMemoizedFn(async (id: string, name: string) => {
+    const loan = state.loans.find((l) => l.id === id);
+    if (!loan) {
+      throw new Error("Loan not found");
+    }
+    const photos = loan.photos.filter((photo) => photo !== name);
+    await setPhotos(id, photos);
+    dispatch({ type: "UPDATE_LOAN", payload: { ...loan, photos } });
+    await deleteLoanPhotos([name]);
   });
 
   const recordPayments = useMemoizedFn(async (payments: LoanPaymentInput[], excess?: LoanExcessInput) => {
@@ -305,6 +342,8 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
       addLoan,
       updateLoan,
       deleteLoan,
+      addPhotos,
+      removePhoto,
       recordPayments,
       updatePayment,
       deletePayment,

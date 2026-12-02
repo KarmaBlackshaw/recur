@@ -400,6 +400,9 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!loanCols.some((c) => c.name === "reverted_at")) {
     await db.execAsync("ALTER TABLE loans ADD COLUMN reverted_at TEXT");
   }
+  if (!loanCols.some((c) => c.name === "photos")) {
+    await db.execAsync("ALTER TABLE loans ADD COLUMN photos TEXT NOT NULL DEFAULT '[]'");
+  }
   await db.execAsync(`
     CREATE TABLE IF NOT EXISTS transfer_templates (
       id                TEXT PRIMARY KEY NOT NULL,

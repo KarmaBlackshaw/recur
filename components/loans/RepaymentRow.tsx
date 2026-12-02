@@ -3,7 +3,7 @@ import { AppListRow } from "@/components/ui/AppListRow";
 import { useAccounts } from "@/context/AccountContext";
 import { SwipeableRow } from "@/components/ui/SwipeableRow";
 import { formatAmount } from "@/utils/formatAmount";
-import { formatShortDate } from "@/utils/dates/formatShortDate";
+import { formatDateAgo } from "@/utils/dates/formatDateAgo";
 import { repaymentLabels } from "@/utils/loans/repaymentLabels";
 import type { TRepayment } from "@/types";
 
@@ -16,9 +16,9 @@ export function RepaymentRow({ repayment, onRevert }: Props) {
   const { nameOf } = useAccounts();
   const labels = repaymentLabels(repayment, nameOf);
   const title = `Paid into ${labels.account}`;
-  const meta = [labels.loans, labels.settled].filter(Boolean).join(" · ");
+  const meta = [labels.loans, labels.extra ?? labels.settled].filter(Boolean).join(" · ");
   const amount = `+${formatAmount(repayment.total)}`;
-  const caption = [formatShortDate(repayment.paidAt), labels.extra].filter(Boolean).join(" · ");
+  const caption = formatDateAgo(repayment.paidAt);
 
   return (
     <SwipeableRow rightAction={{ label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: onRevert }}>
@@ -30,7 +30,7 @@ export function RepaymentRow({ repayment, onRevert }: Props) {
         amount={amount}
         amountTone="positive"
         caption={caption}
-        accessibilityLabel={`${title}, ${amount}, ${meta}`}
+        accessibilityLabel={`${title}, ${amount}, ${meta}, ${caption}`}
       />
     </SwipeableRow>
   );

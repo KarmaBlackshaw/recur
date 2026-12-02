@@ -140,7 +140,6 @@ types.ts                 # Shared TS types
   4. **Implementation steps** — numbered, with file paths and complexity tags `[low]` / `[med]` / `[high]`.
   5. **Verification** — bullet list of how to confirm the change works end-to-end.
 - Default execution: **subagent-driven** (`superpowers:subagent-driven-development`). **Never ask which execution approach to use.** Never present "Option 1 / Option 2" execution choices. Always proceed directly to subagent-driven after plan approval — this overrides any skill that asks for execution preference.
-- **Never commit during plan execution.** Write code only. User commits manually.
 - After execution is confirmed working, **delete the plan file** from `.claude/plans/`.
 - Plan files live at `.claude/plans/<slug>.md`. Never leave stale plans around.
 

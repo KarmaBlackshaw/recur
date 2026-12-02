@@ -16,9 +16,10 @@ import { AppFormHeader } from "@/components/ui/AppFormHeader";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { AddLoanFab } from "@/components/loans/AddLoanFab";
 import { LoanHistoryRow, type TLoanHistoryItem } from "@/components/loans/LoanHistoryRow";
+import { LoanPhotos } from "@/components/loans/LoanPhotos";
 import { colors } from "@/constants/theme";
 import { formatAmount } from "@/utils/formatAmount";
-import { formatLoanAge } from "@/utils/loans/formatLoanAge";
+import { formatDateAgo } from "@/utils/dates/formatDateAgo";
 import { formatLoanInterest } from "@/utils/loans/formatLoanInterest";
 import { useRevertLoan } from "@/utils/loans/useRevertLoan";
 import { useRefreshControl } from "@/utils/useRefreshControl";
@@ -99,7 +100,7 @@ export default function LoanDetailScreen() {
   function renderSectionHeader({ section }: { section: { date: Date } }) {
     return (
       <AppText variant="meta" className="px-5 pt-4 pb-1 text-textMuted" accessibilityRole="header">
-        {dayjs(section.date).format("ddd, MMM D, YYYY")}
+        {formatDateAgo(section.date)}
       </AppText>
     );
   }
@@ -123,8 +124,7 @@ export default function LoanDetailScreen() {
   }
 
   const hero = summary.isSettled ? HERO.settled : HERO.active;
-  const endDate = summary.settledAt ?? dayjs().format("YYYY-MM-DD");
-  const meta = `Lent ${formatAmount(loan.principal)} · ${dayjs(loan.lentAt).format("MMM D")} · ${formatLoanAge(loan.lentAt, endDate)}`;
+  const meta = `Lent ${formatAmount(loan.principal)}`;
 
   const heroAmount = summary.isSettled ? summary.paidTotal : summary.balance;
   const interestLabel = formatLoanInterest(loan.interest);
@@ -169,12 +169,15 @@ export default function LoanDetailScreen() {
               {loan.note ? <AppText className="mt-2">{loan.note}</AppText> : null}
             </AppHeroCard>
             <View className="px-5">
+              <AppDetailRow label="Lent on" value={formatDateAgo(loan.lentAt)} />
+              {summary.settledAt ? <AppDetailRow label="Settled on" value={formatDateAgo(summary.settledAt)} /> : null}
               <AppDetailRow label="Interest so far" value={formatAmount(summary.interestTotal)} />
               <AppDetailRow label="Paid so far" value={formatAmount(summary.paidTotal)} />
             </View>
             {!summary.isSettled && (
               <AppButton label="Record payment" className="mx-5 mt-3" onPress={() => router.push({ pathname: "/loan/pay", params: { id: loan.id } })} />
             )}
+            <LoanPhotos loan={loan} />
             <AppLabel className="px-5 mt-6">History</AppLabel>
           </>
         }

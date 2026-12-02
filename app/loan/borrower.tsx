@@ -19,24 +19,25 @@ import { LoanRow } from "@/components/loans/LoanRow";
 import { RepaymentRow } from "@/components/loans/RepaymentRow";
 import { colors } from "@/constants/theme";
 import { formatAmount } from "@/utils/formatAmount";
-import { loanTitle } from "@/utils/loans/loanTitle";
 import { useRevertRepayment } from "@/utils/loans/useRevertRepayment";
 import { useRefreshControl } from "@/utils/useRefreshControl";
 import type { Loan, TOption, TRepayment } from "@/types";
 
-type Tab = "active" | "settled" | "payments";
+type Tab = "all" | "active" | "settled" | "payments";
 
 type TBorrowerRow =
   | { kind: "loan"; key: string; loan: Loan }
   | { kind: "repayment"; key: string; repayment: TRepayment };
 
 const TABS: TOption<Tab>[] = [
+  { label: "All", value: "all" },
   { label: "Active", value: "active" },
   { label: "Settled", value: "settled" },
   { label: "Payments", value: "payments" },
 ];
 
 const EMPTY_STATE: Record<Tab, React.ReactElement> = {
+  all: <EmptyState icon="users" title="No loans yet" message="Tap + to lend money" />,
   active: <EmptyState icon="users" title="No active loans" message="Tap + to lend money" />,
   settled: <EmptyState icon="check-circle" title="Nothing settled yet" message="Paid-off loans show up here" />,
   payments: <EmptyState icon="arrow-down-left" title="No payments yet" message="Payments you record show up here" />,
@@ -85,7 +86,7 @@ export default function BorrowerLoansScreen() {
   }
 
   const isAllSettled = active.length === 0;
-  const tab = TABS.find(({ value }) => value === params.tab)?.value ?? (isAllSettled ? "settled" : "active");
+  const tab = TABS.find(({ value }) => value === params.tab)?.value ?? "all";
   const heroAmount = isAllSettled
     ? sumBy(settled, ({ id }) => loans.summaries[id]?.paidTotal ?? 0)
     : sumBy(active, ({ id }) => loans.summaries[id]?.balance ?? 0);
@@ -93,6 +94,7 @@ export default function BorrowerLoansScreen() {
     ? { overline: "Collected", tone: "paid" }
     : { overline: "Owes you", tone: "secondary" };
   const rows: Record<Tab, TBorrowerRow[]> = {
+    all: orderBy([...active, ...settled], "lentAt", "desc").map((loan) => ({ kind: "loan", key: loan.id, loan })),
     active: active.map((loan) => ({ kind: "loan", key: loan.id, loan })),
     settled: settled.map((loan) => ({ kind: "loan", key: loan.id, loan })),
     payments: payments.map((repayment) => ({ kind: "repayment", key: `repayment:${repayment.id}`, repayment })),
@@ -121,7 +123,7 @@ export default function BorrowerLoansScreen() {
         loan={loan}
         summary={summary}
         today={today}
-        title={loanTitle(loan)}
+        title={loan.note?.trim() || `Lent ${formatAmount(loan.principal)}`}
         onPress={() => router.push({ pathname: "/loan/[id]", params: { id: loan.id } })}
       />
     );

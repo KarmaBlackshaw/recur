@@ -94,12 +94,21 @@ account transactions. Never hand-build another row.
 - **Reverted and reversal rows:** a reverted original keeps its glyph and signed amount, is muted, captions
   "Reverted Nov 5" (the date of its reversal) and has no tap or swipe. Its reversal row (`rotate-ccw` tile, "Reversal: <original title>") is an
   ordinary row in its direction's tone, also with no tap or swipe.
+- **Loan rows (`LoanRow`):** `user` tile, accent. Active: amount is what's left, meta "account · interest", caption the
+  lent date and how long ago, "Nov 20, 2026 · 12 days ago" ("Today · Dec 2, 2026" on the day). Settled: amount is what
+  was paid, in mint, meta "Settled", caption the settled date the same way. On the borrower page the title is the
+  loan's note, else "Lent ₱X" (the date already sits in the caption).
 - **Loan repayment rows:** one row per repayment, not one per loan it touched. Activity shows `arrow-down-left` mint,
   "<Name> repaid", meta "account · loan(s)" and caption "Settled" or "n settled", plus "+₱X extra" when it overpaid.
-  The borrower page lists them on its Payments tab (`AppTabs` Active, Settled, Payments, each with its count), newest first: title "Paid into
-  <account>", meta "n loans · k settled", caption date · extra. They have no tap; dragging left reveals Revert
+  The borrower page lists them on its Payments tab (`AppTabs` All, Active, Settled, Payments, each with its count; All, the default, lists every
+  loan newest lent first), newest first: title "Paid into <account>", meta "n loans · k settled" (or "n loans · +₱X
+  extra" when it overpaid, which settles every loan it paid), caption the date and how long ago, as on loan rows. They have no tap; dragging left reveals Revert
   (`rotate-ccw`, coral), which asks with an Alert. A reverted repayment leaves both lists, and its rows stay in the
   account's history, marked reverted.
+- **Loan page:** the hero meta reads "Lent ₱X"; detail rows "Lent on" and, once settled, "Settled on" read
+  "Nov 20, 2026 · 12 days ago", and so do the History date headers. A Photos row sits above History: 72dp rounded-xl
+  thumbnails scrolling sideways, then a dashed tile with a muted `image` glyph that adds more (a spinner while saving).
+  Tapping a photo opens it full screen under the loan's header, whose coral `trash-2` removes it after an Alert.
 
 ### Detail Row (`components/ui/AppDetailRow.tsx`)
 One label and value on a line: the facts on a detail screen or sheet (a bill's plan, a loan's totals, a transfer, a

@@ -166,6 +166,7 @@ export async function seedLoans(): Promise<void> {
       note: null,
       createdAt,
       revertedAt: null,
+      photos: [],
     };
     await insertLoanWithId(loan);
     for (const { accountId, amount } of loanOutChanges(loan)) {

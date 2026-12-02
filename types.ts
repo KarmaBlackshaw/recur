@@ -122,9 +122,10 @@ export interface Loan {
   note: string | null;
   createdAt: string;
   revertedAt: string | null;
+  photos: string[];           // file names in LOAN_PHOTO_DIR
 }
 
-export type LoanInput = Omit<Loan, 'id' | 'createdAt' | 'revertedAt'>;
+export type LoanInput = Omit<Loan, 'id' | 'createdAt' | 'revertedAt' | 'photos'>;
 
 export interface LoanPaymentInput {
   loanId: string;

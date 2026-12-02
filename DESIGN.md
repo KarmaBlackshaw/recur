@@ -100,8 +100,9 @@ account transactions. Never hand-build another row.
   loan's note, else "Lent ₱X" (the date already sits in the caption).
 - **Loan repayment rows:** one row per repayment, not one per loan it touched. Activity shows `arrow-down-left` mint,
   "<Name> repaid", meta "account · loan(s)" and caption "Settled" or "n settled", plus "+₱X extra" when it overpaid.
-  The borrower page lists them on its Payments tab (`AppTabs` All, Active, Settled, Payments, each with its count; All, the default, lists every
-  loan newest lent first), newest first: title "Paid into <account>", meta "n loans · k settled" (or "n loans · +₱X
+  The borrower page lists them on its Payments tab (`AppTabs` All, Active, Settled, Payments, each with its count; All is the default. A
+  `swap-vertical` header icon on the loan tabs opens Sort loans: Newest lent (default), Oldest lent, Active first or
+  Settled first, newest lent within each group; the choice is a preference, kept for every borrower), newest first: title "Paid into <account>", meta "n loans · k settled" (or "n loans · +₱X
   extra" when it overpaid, which settles every loan it paid), caption the date and how long ago, as on loan rows. They have no tap; dragging left reveals Revert
   (`rotate-ccw`, coral), which asks with an Alert. A reverted repayment leaves both lists, and its rows stay in the
   account's history, marked reverted.

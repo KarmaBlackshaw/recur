@@ -12,6 +12,7 @@ export const IONICON_GLYPHS = {
   "globe-outline": 0xf350,
   "home-outline": 0xf383,
   "phone-portrait-outline": 0xf4b5,
+  "swap-vertical": 0xf5b3,
   "time-outline": 0xf5de,
   "wallet-outline": 0xf626,
 } as const;

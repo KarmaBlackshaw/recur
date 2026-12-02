@@ -40,6 +40,7 @@ export function AppRadioGroup<T extends string>({
                 isSelected ? "bg-primary/15 border-primary" : "bg-surface border-border"
               }`}
               onPress={() => onChange(opt.value)}
+              testID={`radio-option-${opt.value}`}
               accessibilityRole="radio"
               accessibilityLabel={opt.label}
               accessibilityState={{ selected: isSelected, checked: isSelected }}

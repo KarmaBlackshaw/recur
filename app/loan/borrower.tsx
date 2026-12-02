@@ -166,6 +166,7 @@ export default function BorrowerLoansScreen() {
           tab !== "payments" && (
             <TouchableOpacity
               onPress={() => sortSheetRef.current?.present()}
+              testID="borrower-sort-button"
               className="w-11 h-11 items-center justify-center"
               accessibilityRole="button"
               accessibilityLabel="Sort loans"

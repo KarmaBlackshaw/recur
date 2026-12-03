@@ -19,7 +19,7 @@ import { LoanHistoryRow, type TLoanHistoryItem } from "@/components/loans/LoanHi
 import { LoanPhotos } from "@/components/loans/LoanPhotos";
 import { colors } from "@/constants/theme";
 import { formatAmount } from "@/utils/formatAmount";
-import { formatDateAgo } from "@/utils/dates/formatDateAgo";
+import { formatFullDate } from "@/utils/dates/formatFullDate";
 import { formatLoanInterest } from "@/utils/loans/formatLoanInterest";
 import { useRevertLoan } from "@/utils/loans/useRevertLoan";
 import { useRefreshControl } from "@/utils/useRefreshControl";
@@ -100,7 +100,7 @@ export default function LoanDetailScreen() {
   function renderSectionHeader({ section }: { section: { date: Date } }) {
     return (
       <AppText variant="meta" className="px-5 pt-4 pb-1 text-textMuted" accessibilityRole="header">
-        {formatDateAgo(section.date)}
+        {formatFullDate(section.date)}
       </AppText>
     );
   }
@@ -169,8 +169,8 @@ export default function LoanDetailScreen() {
               {loan.note ? <AppText className="mt-2">{loan.note}</AppText> : null}
             </AppHeroCard>
             <View className="px-5">
-              <AppDetailRow label="Lent on" value={formatDateAgo(loan.lentAt)} />
-              {summary.settledAt ? <AppDetailRow label="Settled on" value={formatDateAgo(summary.settledAt)} /> : null}
+              <AppDetailRow label="Lent on" value={formatFullDate(loan.lentAt)} />
+              {summary.settledAt ? <AppDetailRow label="Settled on" value={formatFullDate(summary.settledAt)} /> : null}
               <AppDetailRow label="Interest so far" value={formatAmount(summary.interestTotal)} />
               <AppDetailRow label="Paid so far" value={formatAmount(summary.paidTotal)} />
             </View>

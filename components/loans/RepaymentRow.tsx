@@ -3,7 +3,7 @@ import { AppListRow } from "@/components/ui/AppListRow";
 import { useAccounts } from "@/context/AccountContext";
 import { SwipeableRow } from "@/components/ui/SwipeableRow";
 import { formatAmount } from "@/utils/formatAmount";
-import { formatDateAgo } from "@/utils/dates/formatDateAgo";
+import { formatFullDate } from "@/utils/dates/formatFullDate";
 import { repaymentLabels } from "@/utils/loans/repaymentLabels";
 import type { TRepayment } from "@/types";
 
@@ -18,7 +18,7 @@ export function RepaymentRow({ repayment, onRevert }: Props) {
   const title = `Paid into ${labels.account}`;
   const meta = [labels.loans, labels.extra ?? labels.settled].filter(Boolean).join(" · ");
   const amount = `+${formatAmount(repayment.total)}`;
-  const caption = formatDateAgo(repayment.paidAt);
+  const caption = formatFullDate(repayment.paidAt);
 
   return (
     <SwipeableRow rightAction={{ label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: onRevert }}>

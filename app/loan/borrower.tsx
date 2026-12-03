@@ -3,7 +3,6 @@ import { FlatList, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
-import dayjs from "dayjs";
 import { sumBy, orderBy, partition } from "@/utils/collections";
 import { useLoans } from "@/context/LoanContext";
 import { useAccounts } from "@/context/AccountContext";
@@ -56,7 +55,6 @@ export default function BorrowerLoansScreen() {
   const revertRepayment = useRevertRepayment();
   const accounts = useAccounts();
   const refreshControl = useRefreshControl();
-  const today = dayjs().format("YYYY-MM-DD");
   const sortSheetRef = useRef<LoanSortSheetRef>(null);
   const [sort, setSort] = useState<TLoanSort>("newest");
 
@@ -151,7 +149,6 @@ export default function BorrowerLoansScreen() {
       <LoanRow
         loan={loan}
         summary={summary}
-        today={today}
         title={loan.note?.trim() || `Lent ${formatAmount(loan.principal)}`}
         onPress={() => router.push({ pathname: "/loan/[id]", params: { id: loan.id } })}
       />

@@ -216,7 +216,9 @@ export async function remove(ids: string[]): Promise<void> {
     return;
   }
   const db = await getDB();
-  await db.runAsync(`DELETE FROM account_transactions WHERE id IN (${ids.map(() => "?").join(", ")})`, ids);
+  await withWriteTransaction(db, async (txn) => {
+    await txn.runAsync(`DELETE FROM account_transactions WHERE id IN (${ids.map(() => "?").join(", ")})`, ids);
+  });
 }
 
 export async function creditInterest(accountId: string, gross: number, tax: number, through: string): Promise<void> {

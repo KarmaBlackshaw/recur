@@ -231,9 +231,11 @@ function PaymentForm({ choices, payment }: FormProps) {
     if (!payment) {
       return;
     }
+    const plan = loans.paymentRemovalPlan(payment.id);
     const message = deletePaymentMessage({
       payment,
-      excess: loans.excessOf(payment.id),
+      excess: plan.excess,
+      others: plan.others,
       borrower: choices[0].borrower,
       accountNameOf: nameOf,
     });

@@ -19,6 +19,13 @@ const { findRepayment } = await import("../utils/loans/findRepayment.ts");
 const { groupRepayments } = await import("../utils/loans/groupRepayments.ts");
 const { summarizeLoan } = await import("../utils/loans/summarizeLoan.ts");
 const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { planPaymentRemoval } = await import("../utils/loans/planPaymentRemoval.ts");
+const { buildReversal } = await import("../utils/reversals/buildReversal.ts");
+const { deletePaymentMessage } = await import("../utils/loans/deletePaymentMessage.ts");
+const { revertPaymentMessage } = await import("../utils/loans/revertPaymentMessage.ts");
+const { revertRepaymentMessage } = await import("../utils/loans/revertRepaymentMessage.ts");
+const { deleteLoanMessage } = await import("../utils/loans/deleteLoanMessage.ts");
+const { revertLoanMessage } = await import("../utils/loans/revertLoanMessage.ts");
 
 // Zone-less local timestamps, so the day buckets never depend on the machine's timezone.
 const T = "2026-12-05";
@@ -572,6 +579,373 @@ const brokenArgs = {
 };
 assert.deepEqual(excessesBrokenBy({ ...brokenArgs, skipRepaymentId: undefined }), [q2Income]);
 assert.deepEqual(excessesBrokenBy({ ...brokenArgs, skipRepaymentId: "Q2" }), [], "the edited payment's own repayment is skipped");
+
+// ── Removal: planPaymentRemoval for delete / revert of a payment or a whole repayment.
+// World A: N1 ₱500. Q1 pays ₱400 on 11-01; Q2 pays ₱100 on 11-04 with ₱50 income (the stored shape: owed amount + separate income).
+const rmQ2 = { ...q2, amount: 100, accountId: "gcash" };
+const rmA = { loans: [N1], rows: [q1, rmQ2, q2Income] };
+// World B: M2 ₱300, M1 ₱500. RX (Cash, 11-01) pays M2 ₱200 + M1 ₱200; RY (BPI, 11-04) pays M2 ₱100 + M1 ₱300 with ₱50 income on M1.
+const rmB = {
+  loans: [M1, M2],
+  rows: [
+    txn("x2", { loanId: "M2", repaymentId: "RX", amount: 200, accountId: "cash", createdAt: "2026-11-01T10:00:00" }),
+    txn("x1", { loanId: "M1", repaymentId: "RX", amount: 200, accountId: "cash", createdAt: "2026-11-01T10:00:01" }),
+    txn("y2", { loanId: "M2", repaymentId: "RY", amount: 100, createdAt: "2026-11-04T10:00:00" }),
+    txn("y1", { loanId: "M1", repaymentId: "RY", amount: 300, createdAt: "2026-11-04T10:00:01" }),
+    txn("ey", { kind: "income", loanId: "M1", repaymentId: "RY", amount: 50, createdAt: "2026-11-04T10:00:02" }),
+  ],
+};
+// World C: loan P1 principal was raised to ₱600 after payoff. RP0 (GCash, 11-01) pays ₱500 + ₱20 income; RP1 (BPI, 11-04) pays ₱100 + ₱30 income.
+const rmP1Loan = loanRow("P1", { principal: 600, interest: { type: "none" } });
+const rmC = {
+  loans: [rmP1Loan],
+  rows: [
+    txn("r0", { loanId: "P1", repaymentId: "RP0", amount: 500, accountId: "gcash", createdAt: "2026-11-01T10:00:00" }),
+    txn("e0", { kind: "income", loanId: "P1", repaymentId: "RP0", amount: 20, accountId: "gcash", createdAt: "2026-11-01T10:00:01" }),
+    txn("r1", { loanId: "P1", repaymentId: "RP1", amount: 100, createdAt: "2026-11-04T10:00:00" }),
+    txn("e1", { kind: "income", loanId: "P1", repaymentId: "RP1", amount: 30, createdAt: "2026-11-04T10:00:01" }),
+  ],
+};
+// World I: S1 (2% monthly on the 5th). iq1 ₱400 on 11-01; iq2 ₱102 on 11-06 settles it, with ₱50 income; i3 ₱20 on 11-20 is flagged later.
+const rmI3 = txn("i3", { loanId: "S1", repaymentId: "IQ3", amount: 20, createdAt: "2026-11-20T10:00:00" });
+const rmI = { loans: [S1], rows: [iq1, iq2, iq2Income, rmI3] };
+// World K (backdated payoff): lp1 ₱400 on 11-10; bp1 ₱100 on 11-04 with be1 ₱200 income.
+const rmK = { loans: [N1], rows: backRows };
+
+const rmPlan = ({ rows, loans }, paymentIds) => {
+  const repayments = group(rows, loans);
+  return planPaymentRemoval({
+    repayment: findRepayment(repayments, paymentIds[0]),
+    paymentIds,
+    repayments,
+    paymentsOf: (loanId) => rows.filter((t) => t.loanId === loanId && t.kind === "loan_in"),
+    today: T,
+  });
+};
+const rmWholePlan = (world, repaymentId) => {
+  const repayment = group(world.rows, world.loans).find(({ id }) => id === repaymentId);
+  return rmPlan(world, repayment.payments.map(({ txn: t }) => t.id));
+};
+const rmOwed = ({ rows }, loan, plan) =>
+  summarizeLoan({
+    loan,
+    payments: rows.filter((t) => t.kind === "loan_in" && t.loanId === loan.id && !plan.ids.includes(t.id)),
+    today: T,
+  }).balance;
+
+// P1 / P2 Deleting or reverting Q1 un-settles N1, so Q2's income goes too (it has none of its own to take).
+const rmQ1Plan = rmPlan(rmA, ["q1"]);
+assert.equal(rmQ1Plan.excess, undefined, "P1: Q1 has no income of its own");
+assert.deepEqual(rmQ1Plan.others, [q2Income], "P1: Q2's income goes with Q1");
+assert.deepEqual(rmQ1Plan.ids, ["q1", "e2"], "P1: the payment and the other repayment's income");
+assert.equal(rmOwed(rmA, N1, rmQ1Plan), 400, "P1: N1 owes ₱400 again");
+assert.deepEqual(rmPlan(rmA, ["q1"]), rmQ1Plan, "P2: reverting plans the same rows as deleting");
+
+// P3 Q2's own income goes; Q1 has none to take along.
+const rmQ2Plan = rmPlan(rmA, ["q2"]);
+assert.equal(rmQ2Plan.excess, q2Income, "P3: Q2's own income");
+assert.deepEqual(rmQ2Plan.others, [], "P3: no other repayment has income");
+assert.deepEqual(rmQ2Plan.ids, ["q2", "e2"]);
+
+// P4 A whole repayment over one loan plans like its only payment.
+assert.deepEqual(rmWholePlan(rmA, "Q1").ids, ["q1", "e2"], "P4: reverting Q1 takes Q2's income");
+
+// P5 One payment of a multi-loan repayment: RY's income goes because M1 stops being settled.
+const rmX1Plan = rmPlan(rmB, ["x1"]);
+assert.deepEqual(rmX1Plan.others, [rmB.rows[4]], "P5: RY's income goes");
+assert.deepEqual(rmX1Plan.ids, ["x1", "ey"]);
+
+// P6 RY's own income; RX has none.
+const rmRYPlan = rmWholePlan(rmB, "RY");
+assert.equal(rmRYPlan.excess, rmB.rows[4], "P6: RY's own income");
+assert.deepEqual(rmRYPlan.others, [], "P6: RX has no income");
+assert.deepEqual(rmRYPlan.ids, ["y2", "y1", "ey"]);
+
+// P7 Reverting RX un-settles both loans, and each one reports RY's income: one row, one reversal.
+const rmRepaymentsB = group(rmB.rows, rmB.loans);
+const rmRawBroken = [M2, M1].flatMap((loan) => {
+  const removed = ["x2", "x1"];
+  const loanRows = rmB.rows.filter((t) => t.kind === "loan_in" && t.loanId === loan.id);
+  return excessesBrokenBy({
+    repayments: rmRepaymentsB,
+    loan,
+    before: loanRows,
+    after: loanRows.filter(({ id }) => !removed.includes(id)),
+    skipRepaymentId: "RX",
+    today: T,
+  });
+});
+assert.deepEqual(ids(rmRawBroken), ["ey", "ey"], "P7: fixture: each loan reports RY's income");
+const rmRXPlan = rmWholePlan(rmB, "RX");
+assert.deepEqual(ids(rmRXPlan.others), ["ey"], "P7: others are unique");
+assert.deepEqual(rmRXPlan.ids, ["x2", "x1", "ey"], "P7: ids are unique");
+assert.equal(new Set(rmRXPlan.ids).size, rmRXPlan.ids.length);
+
+// P8 Own and other income: removing r1 takes e1 and e0, removing r0 takes e0 and e1.
+const rmR1Plan = rmPlan(rmC, ["r1"]);
+assert.equal(rmR1Plan.excess.id, "e1");
+assert.deepEqual(ids(rmR1Plan.others), ["e0"], "P8: RP0's income goes with r1");
+assert.deepEqual(rmR1Plan.ids, ["r1", "e1", "e0"]);
+assert.equal(rmOwed(rmC, rmP1Loan, rmR1Plan), 100, "P8: P1 owes ₱100");
+const rmR0Plan = rmPlan(rmC, ["r0"]);
+assert.equal(rmR0Plan.excess.id, "e0");
+assert.deepEqual(ids(rmR0Plan.others), ["e1"], "P8: symmetric: RP1's income goes with r0");
+assert.deepEqual(rmR0Plan.ids, ["r0", "e0", "e1"]);
+
+// P9 Reverting RP1 whole.
+assert.deepEqual(rmWholePlan(rmC, "RP1").ids, ["r1", "e1", "e0"], "P9: own income, then the other's");
+
+// P10 Removing i1 moves iq2 past the Nov 5 interest, so S1 no longer settles and ie2 goes.
+const rmI1Plan = rmPlan(rmI, ["iq1"]);
+assert.deepEqual(ids(rmI1Plan.others), ["ie2"], "P10: the interest anniversary un-settles S1");
+assert.deepEqual(rmI1Plan.ids, ["iq1", "ie2"]);
+assert.equal(rmOwed(rmI, S1, rmI1Plan), 395.76, "P10: S1 owes ₱395.76");
+
+// P11 A flagged later payment: S1 stays settled, so nothing else goes.
+const rmI3Plan = rmPlan(rmI, ["i3"]);
+assert.equal(settledOn(S1, [iq1, iq2]), true, "P11: fixture: S1 stays settled without i3");
+assert.deepEqual(rmI3Plan.others, [], "P11: nothing else goes");
+assert.deepEqual(rmI3Plan.ids, ["i3"]);
+
+// P12 Backdated payoff: removing the later payment takes the backdated income; removing the backdated one takes its own.
+const rmLp1Plan = rmPlan(rmK, ["lp1"]);
+assert.deepEqual(ids(rmLp1Plan.others), ["be1"], "P12: lp1 un-settles N1");
+assert.deepEqual(rmLp1Plan.ids, ["lp1", "be1"]);
+const rmBp1Plan = rmPlan(rmK, ["bp1"]);
+assert.equal(rmBp1Plan.excess, backExcess, "P12: bp1's own income");
+assert.deepEqual(rmBp1Plan.others, []);
+assert.deepEqual(rmBp1Plan.ids, ["bp1", "be1"]);
+
+// P13 Drift left alone: N1 was raised to ₱600 after payoff, so it wasn't settled before the removal.
+const rmDrift = { loans: [loanRow("N1", { principal: 600, interest: { type: "none" } })], rows: rmA.rows };
+const rmDriftPlan = rmPlan(rmDrift, ["q1"]);
+assert.deepEqual(rmDriftPlan.others, [], "P13: drift the removal didn't cause stays");
+assert.deepEqual(rmDriftPlan.ids, ["q1"]);
+
+// P14 A payment outside every repayment changes nothing else.
+assert.deepEqual(
+  planPaymentRemoval({
+    repayment: undefined,
+    paymentIds: ["zz"],
+    repayments: group(rmA.rows, rmA.loans),
+    paymentsOf: () => [],
+    today: T,
+  }),
+  { excess: undefined, others: [], ids: ["zz"] },
+  "P14: unknown payment"
+);
+
+// O1 / O2 Overdraft: GCash holds q2 ₱100 + e2 ₱50 and spent ₱120, so e2 can't come out.
+const rmNow = "2026-12-05T12:00:00";
+const rmSpent = [...rmA.rows, spend("sp1", "bpi", 1000), spend("sp2", "gcash", -120)];
+const rmReversalChanges = (rows, planIds) =>
+  planIds.map((id) => {
+    const { accountId, amount } = buildReversal(rows.find((t) => t.id === id), rmNow);
+    return { accountId, amount };
+  });
+const rmDeleteBlocked = findOverdraft({
+  accounts,
+  transactions: rmSpent,
+  changes: [],
+  isReplaced: (t) => rmQ1Plan.ids.includes(t.id),
+});
+assert.equal(rmDeleteBlocked.account.id, "gcash", "O1: the other income's account is checked on delete");
+assert.equal(rmDeleteBlocked.shortfall, 20);
+assert.equal(
+  findOverdraft({ accounts, transactions: rmSpent, changes: [], isReplaced: (t) => ["q1"].includes(t.id) }),
+  undefined,
+  "O1: fixture: without the other income the delete passes (the bug)"
+);
+const rmRevertBlocked = findOverdraft({
+  accounts,
+  transactions: rmSpent,
+  changes: rmReversalChanges(rmSpent, rmQ1Plan.ids),
+});
+assert.equal(rmRevertBlocked.account.id, "gcash", "O2: the other income's account is checked on revert");
+assert.equal(rmRevertBlocked.shortfall, 20);
+
+// O3 Dedup protects the overdraft: BPI holds RY's ₱450 less ₱380 spent, so ey can only be reversed once.
+const rmSpentB = [...rmB.rows, spend("sp1", "bpi", -380), spend("sp2", "cash", 1000)];
+assert.equal(
+  findOverdraft({ accounts, transactions: rmSpentB, changes: rmReversalChanges(rmSpentB, rmRXPlan.ids) }),
+  undefined,
+  "O3: reversing RX with ey once passes"
+);
+const rmDoubled = findOverdraft({
+  accounts,
+  transactions: rmSpentB,
+  changes: rmReversalChanges(rmSpentB, ["x2", "x1", "ey", "ey"]),
+});
+assert.equal(rmDoubled.account.id, "bpi", "O3: fixture: reversing ey twice would overdraw BPI");
+assert.equal(rmDoubled.shortfall, 30);
+
+// ── Removal copy: the delete / revert confirm strings (accounts BPI, GCash, Cash; borrower Ana).
+const cmPayment = txn("cmp", { loanId: "N1", amount: 100 });
+const cmIncome = (id, accountId, amount) => txn(id, { kind: "income", loanId: "N1", accountId, amount });
+const cmBase = { payment: cmPayment, borrower: "Ana", accountNameOf };
+const cmLeaves = "The money leaves BPI and Ana owes it again";
+const cmOwn = (accountId) => cmIncome("cme", accountId, 200);
+const cmMixed = [
+  cmIncome("cm1", "gcash", 20),
+  cmIncome("cm2", "bpi", 30),
+  cmIncome("cm3", "cash", 10.5),
+  cmIncome("cm4", "bpi", 5),
+];
+const cmPair = [cmIncome("cm5", "gcash", 0.1), cmIncome("cm6", "bpi", 0.2)];
+const cmOther = " overpayment income from another payment comes out of";
+const cmFourEntries = ". The 1 payment and 4 income entries";
+const cmRevertedTail = "stay in the account history, marked as reverted.";
+const cmRevertedBoth = "Both stay in the account history, marked as reverted.";
+
+// M1 No income: just the payment.
+assert.equal(deletePaymentMessage({ ...cmBase, excess: undefined, others: [] }), `${cmLeaves}.`, "M1");
+// M2 / M3 Own income only, on the payment's account or another one.
+assert.equal(
+  deletePaymentMessage({ ...cmBase, excess: cmOwn("bpi"), others: [] }),
+  `${cmLeaves}, so the ₱200.00 overpayment income leaves too. Both are deleted.`,
+  "M2"
+);
+assert.equal(
+  deletePaymentMessage({ ...cmBase, excess: cmOwn("gcash"), others: [] }),
+  `${cmLeaves}, so the ₱200.00 overpayment income leaves GCash. Both are deleted.`,
+  "M3"
+);
+// M4 Other repayment's income only (World A, delete q1): two entries, so "Both".
+assert.equal(
+  deletePaymentMessage({ ...cmBase, payment: q1, excess: rmQ1Plan.excess, others: rmQ1Plan.others }),
+  `${cmLeaves}, so ₱50.00${cmOther} GCash. Both are deleted.`,
+  "M4"
+);
+// M5 Own and other income (World C, delete r1): three entries, so the count.
+const cmR1 = rmC.rows[2];
+assert.equal(
+  deletePaymentMessage({ ...cmBase, payment: cmR1, excess: rmR1Plan.excess, others: rmR1Plan.others }),
+  `${cmLeaves}, so the ₱30.00 overpayment income leaves too and ₱20.00${cmOther} GCash. The 1 payment and 2 income entries are deleted.`,
+  "M5"
+);
+// M6 / M7 Several accounts: the total is summed once and the names are unique.
+assert.equal(
+  deletePaymentMessage({ ...cmBase, excess: undefined, others: cmMixed }),
+  `${cmLeaves}, so ₱65.50${cmOther} GCash, BPI and Cash${cmFourEntries} are deleted.`,
+  "M6"
+);
+assert.equal(
+  deletePaymentMessage({ ...cmBase, excess: undefined, others: cmPair }),
+  `${cmLeaves}, so ₱0.30${cmOther} GCash and BPI. The 1 payment and 2 income entries are deleted.`,
+  "M7: 0.1 + 0.2 shows as ₱0.30"
+);
+
+// M8 Revert, no income.
+assert.equal(
+  revertPaymentMessage({ ...cmBase, excess: undefined, others: [] }),
+  `${cmLeaves}. The payment stays in the account history, marked as reverted.`,
+  "M8"
+);
+// M9 Revert, own income only.
+assert.equal(
+  revertPaymentMessage({ ...cmBase, excess: cmOwn("bpi"), others: [] }),
+  `${cmLeaves}, so the ₱200.00 overpayment income leaves too. ${cmRevertedBoth}`,
+  "M9: same account"
+);
+assert.equal(
+  revertPaymentMessage({ ...cmBase, excess: cmOwn("gcash"), others: [] }),
+  `${cmLeaves}, so the ₱200.00 overpayment income leaves GCash. ${cmRevertedBoth}`,
+  "M9: other account"
+);
+// M10 / M11 / M12 Revert with another repayment's income.
+assert.equal(
+  revertPaymentMessage({ ...cmBase, payment: q1, excess: rmQ1Plan.excess, others: rmQ1Plan.others }),
+  `${cmLeaves}, so ₱50.00${cmOther} GCash. ${cmRevertedBoth}`,
+  "M10"
+);
+assert.equal(
+  revertPaymentMessage({ ...cmBase, payment: cmR1, excess: rmR1Plan.excess, others: rmR1Plan.others }),
+  `${cmLeaves}, so the ₱30.00 overpayment income leaves too and ₱20.00${cmOther} GCash. The 1 payment and 2 income entries ${cmRevertedTail}`,
+  "M11"
+);
+assert.equal(
+  revertPaymentMessage({ ...cmBase, excess: undefined, others: cmMixed }),
+  `${cmLeaves}, so ₱65.50${cmOther} GCash, BPI and Cash${cmFourEntries} ${cmRevertedTail}`,
+  "M12"
+);
+
+// M13 is covered by scripts/loan-check.mjs (the repayment confirm with no income). M14-M17: reverting a whole repayment.
+const cmRepayment = (world, id) => group(world.rows, world.loans).find((r) => r.id === id);
+const cmRevert = (repayment, accountLabel, owesAgain, others) =>
+  revertRepaymentMessage({ repayment, borrower: "Ana", accountLabel, owesAgain, others, accountNameOf });
+// M14 Single loan, other income only (World A, Q1): the one income is another repayment's.
+const cmQ1Revert = cmRevert(cmRepayment(rmA, "Q1"), "BPI", rmOwed(rmA, N1, rmQ1Plan), rmWholePlan(rmA, "Q1").others);
+assert.equal(cmQ1Revert.title, "Revert Ana's ₱400.00 repayment?", "M14: title");
+assert.equal(
+  cmQ1Revert.message,
+  `₱400.00 leaves BPI and Ana owes ₱400.00 again, so ₱50.00${cmOther} GCash. The 1 payment and 1 income entry ${cmRevertedTail}`,
+  "M14"
+);
+// M15 Multi-loan, the overlap is deduplicated (World B, RX): one income entry, not two.
+assert.equal(
+  cmRevert(cmRepayment(rmB, "RX"), "Cash", 400, rmRXPlan.others).message,
+  `₱400.00 leaves Cash and Ana owes ₱400.00 again, so ₱50.00${cmOther} BPI. The 2 payments and 1 income entry ${cmRevertedTail}`,
+  "M15"
+);
+// M16 Own and other income (World C, RP1).
+const cmRP1Revert = cmRevert(cmRepayment(rmC, "RP1"), "BPI", rmOwed(rmC, rmP1Loan, rmR1Plan), rmWholePlan(rmC, "RP1").others);
+assert.equal(cmRP1Revert.title, "Revert Ana's ₱130.00 repayment?", "M16: title");
+assert.equal(
+  cmRP1Revert.message,
+  `₱130.00 leaves BPI and Ana owes ₱100.00 again, so ₱20.00${cmOther} GCash. The 1 payment and 2 income entries ${cmRevertedTail}`,
+  "M16"
+);
+// M17 Own income only keeps its format (World B, RY).
+assert.equal(
+  cmRevert(cmRepayment(rmB, "RY"), "BPI", 400, rmRYPlan.others).message,
+  `₱450.00 leaves BPI and Ana owes ₱400.00 again. The 2 payments and 1 income entry ${cmRevertedTail}`,
+  "M17"
+);
+// M18 The edit notices keep their wording: every paymentEditNotices assert above is unchanged and passed.
+
+// L1-L3 deleteLoan / revertLoan only touch rows with loan_id = L (db/loans.ts), so no other loan un-settles.
+const cmWithout = (loanId) => rmB.rows.filter((t) => t.loanId !== loanId);
+const cmLoanPayments = (rows, loanId) => rows.filter((t) => t.kind === "loan_in" && t.loanId === loanId);
+const cmOf = (repayments, id) => repayments.find((r) => r.id === id);
+
+// L1 Deleting M2: M1 stays settled and its rows (the income included) stay in their repayments.
+const cmAfterM2 = cmWithout("M2");
+assert.equal(settledOn(M1, cmLoanPayments(rmB.rows, "M1")), true, "L1: fixture: M1 is settled before");
+assert.equal(settledOn(M1, cmLoanPayments(cmAfterM2, "M1")), true, "L1: M1 is settled after");
+const cmL1 = group(cmAfterM2, [M1]);
+assert.deepEqual(ids(cmOf(cmL1, "RY").payments.map(({ txn: t }) => t)), ["y1"], "L1: RY keeps y1");
+assert.equal(cmOf(cmL1, "RY").excess.id, "ey", "L1: RY keeps its income");
+assert.deepEqual(ids(cmOf(cmL1, "RX").payments.map(({ txn: t }) => t)), ["x1"], "L1: RX keeps x1");
+assert.deepEqual(
+  excessesBrokenBy({
+    repayments: cmL1,
+    loan: M1,
+    before: cmLoanPayments(rmB.rows, "M1"),
+    after: cmLoanPayments(cmAfterM2, "M1"),
+    skipRepaymentId: undefined,
+    today: T,
+  }),
+  [],
+  "L1: no income is broken"
+);
+
+// L2 / L3 Deleting or reverting M1, the loan that carries the income: M2 stays settled and the income goes with M1.
+const cmAfterM1 = cmWithout("M1");
+assert.equal(settledOn(M2, cmLoanPayments(cmAfterM1, "M2")), true, "L2: M2 is settled after");
+const cmL2 = group(cmAfterM1, [M2]);
+assert.deepEqual(ids(cmOf(cmL2, "RY").payments.map(({ txn: t }) => t)), ["y2"], "L2: RY keeps y2");
+assert.equal(cmOf(cmL2, "RY").excess, undefined, "L2: ey went with M1");
+const cmM1Counts = { loan: M1, paymentCount: 2, incomeCount: 1, accountNameOf };
+assert.equal(
+  deleteLoanMessage(cmM1Counts),
+  "This loan and its 2 payments and 1 income entry are removed, and account balances go back.",
+  "L2"
+);
+assert.equal(
+  revertLoanMessage(cmM1Counts),
+  "Account balances go back. This loan and its 2 payments and 1 income entry stay in the account history, marked as reverted.",
+  "L3"
+);
 
 // ── Routes: where the Overpayment income opens.
 const repayments = group([...multi, ...single, txn("o1", { repaymentId: "R9", loanId: "S1" })], [M1, M2, S1]);

@@ -1,9 +1,9 @@
 import dayjs from "dayjs";
 import { OVERPAYMENT_CATEGORY } from "@/constants/categories";
-import { uniq } from "@/utils/collections";
+import { OTHER_PAYMENT_INCOME } from "@/constants/loans";
 import { formatAmount } from "@/utils/formatAmount";
 import { formatFullDate } from "@/utils/dates/formatFullDate";
-import { round } from "@/utils/round";
+import { removedIncome } from "@/utils/loans/removedIncome";
 import type { TExcessEdit, TPaymentEditPlan } from "@/utils/loans/planPaymentEdit";
 import type { AccountTransaction } from "@/types";
 
@@ -12,10 +12,6 @@ export interface TPaymentEditNotice {
   title: string;
   subtitle: string;
 }
-
-// "A", "A and B", "A, B and C".
-const joinNames = (names: string[]) =>
-  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 // What a payment edit does to Overpayment income, for the edit form: removals first, then the own income's move.
 // Nothing to say when all of it stays.
@@ -28,14 +24,13 @@ export function paymentEditNotices({ plan, borrower, accountNameOf }: {
     if (removed.length === 0) {
       return [];
     }
-    const total = round(removed.reduce((sum, { amount }) => sum + amount, 0), 2);
-    const names = joinNames(uniq(removed.map(({ accountId }) => accountNameOf(accountId))));
-    const source = isOwn ? "it" : "income from another payment";
+    const { total, accounts } = removedIncome({ removed, accountNameOf });
+    const source = isOwn ? "it" : OTHER_PAYMENT_INCOME;
     return [
       {
         tone: "negative",
         title: `Removes ${formatAmount(total)} ${OVERPAYMENT_CATEGORY} income`,
-        subtitle: `${borrower ?? "They"} will owe again, so ${source} comes out of ${names}`,
+        subtitle: `${borrower ?? "They"} will owe again, so ${source} comes out of ${accounts}`,
       },
     ];
   };

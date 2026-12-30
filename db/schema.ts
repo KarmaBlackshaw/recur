@@ -3,25 +3,35 @@ import dayjs from "dayjs";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { TRANSFER_CATEGORY } from "@/constants/categories";
 import { withWriteTransaction } from "@/db/withWriteTransaction";
+import { cacheResolved } from "@/utils/cacheResolved";
 import { chunk, groupBy } from "@/utils/collections";
 import { inferStartMonth } from "@/utils/dateHelpers";
 import type { Expense, Status } from "@/types";
 
 const REPAYMENT_OWNER_SQL = "IFNULL(l.borrower, 'loan:' || IFNULL(t.loan_id, t.id))";
 
-let db: SQLite.SQLiteDatabase | null = null;
-let initPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+const loadDatabase = cacheResolved(openDatabase);
 
 export function getDB(): Promise<SQLite.SQLiteDatabase> {
-  if (initPromise) {
-    return initPromise;
-  }
-  initPromise = openDatabase();
-  return initPromise;
+  return loadDatabase();
 }
 
 async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
-  db = await SQLite.openDatabaseAsync("recur.db");
+  const database = await SQLite.openDatabaseAsync("recur.db");
+  try {
+    await initDatabase(database);
+  } catch (error) {
+    try {
+      await database.closeAsync();
+    } catch (closeError) {
+      console.error("Closing the database after a failed start failed", closeError);
+    }
+    throw error;
+  }
+  return database;
+}
+
+async function initDatabase(db: SQLite.SQLiteDatabase): Promise<void> {
   await db.execAsync(`PRAGMA journal_mode = WAL;`);
   await db.execAsync(`PRAGMA foreign_keys = ON;`);
   await db.execAsync("PRAGMA busy_timeout = 5000;");
@@ -455,8 +465,6 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   await db.runAsync("DELETE FROM account_transactions WHERE account_id NOT IN (SELECT id FROM accounts)");
   await db.runAsync("DELETE FROM card_bills WHERE account_id NOT IN (SELECT id FROM accounts)");
   await backfillHistory(db);
-
-  return db;
 }
 
 // Brings rows saved by older versions (or restored from an older backup) up to the current model.

@@ -5,6 +5,7 @@ import { withWriteTransaction } from "@/db/withWriteTransaction";
 import type { BankId } from "@/constants/banks";
 import { isIoniconName } from "@/constants/ionicons";
 import type { Account, AccountInput, AccountType, InterestPeriod } from "@/types";
+import type { BackupAccount } from "@/utils/backup/types";
 
 interface AccountRow {
   id: string; name: string; type: string; sort_order: number;
@@ -127,7 +128,7 @@ export async function setArchivedAt(id: string, archivedAt: string | null): Prom
 
 // Restores an account from a backup. Pass the import's transaction as `db`; returns 1 when added, 0 when it
 // already existed.
-export async function insertWithId(a: Account, db?: SQLiteDatabase): Promise<number> {
+export async function insertWithId(a: BackupAccount, db?: SQLiteDatabase): Promise<number> {
   const conn = db ?? (await getDB());
   const result = await conn.runAsync(
     `INSERT OR IGNORE INTO accounts (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

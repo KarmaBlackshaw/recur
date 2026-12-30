@@ -2,6 +2,7 @@ import dayjs from "dayjs";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { getDB } from "@/db/schema";
 import { withWriteTransaction } from "@/db/withWriteTransaction";
+import { paymentMonthKey } from "@/utils/expenses/paymentMonthKey";
 import type { AccountTransaction, IncomeInput, TransactionKind } from "@/types";
 
 interface TransactionRow {
@@ -132,10 +133,7 @@ export async function writeLedgerChange(txn: SQLiteDatabase, change: TLedgerChan
   return inserted;
 }
 
-export function paymentMonthKey(expenseId: string | null, cycleYear: number | null, cycleMonth: number | null): string {
-  return `${expenseId}|${cycleYear ?? -1}|${cycleMonth ?? -1}`;
-}
-
+// planBillMonthRestore never consults the null|-1|-1 key of null-expenseId payments.
 export async function getPaymentMonthKeys(db: SQLiteDatabase): Promise<Set<string>> {
   const rows = await db.getAllAsync<{ expense_id: string; cycle_year: number; cycle_month: number }>(
     `SELECT DISTINCT expense_id, IFNULL(cycle_year, -1) AS cycle_year, IFNULL(cycle_month, -1) AS cycle_month

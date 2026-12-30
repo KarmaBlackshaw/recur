@@ -21,7 +21,7 @@ import {
   getAll as getAllTransactions,
   insert as insertTransaction,
   insertMany as insertTransactions,
-  remove as removeTransactions,
+  removeIncome,
   insertReversals,
   removeTransfer,
   replaceTransfer,
@@ -47,6 +47,8 @@ import { OverdraftError } from "@/utils/accounts/OverdraftError";
 import { buildReversal } from "@/utils/reversals/buildReversal";
 import { inEffectTransactions } from "@/utils/reversals/inEffectTransactions";
 import { withReversals } from "@/utils/reversals/withReversals";
+
+const LOAN_INCOME_ERROR = "Edit this Overpayment income from its loan";
 
 interface State {
   accounts: Account[];
@@ -413,6 +415,9 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     if (!existing) {
       throw new Error("Income not found");
     }
+    if (existing.loanId != null) {
+      throw new Error(LOAN_INCOME_ERROR);
+    }
     const amount = round(input.amount, 2);
     const error = overdraftError([{ accountId: input.accountId, amount }], (t) => t.id === id);
     if (error) {
@@ -437,12 +442,17 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   });
 
   const deleteIncome = useMemoizedFn(async (id: string) => {
+    // The raw ledger: a reversed loan income isn't in `transactions`.
+    const existing = state.ledger.find((t) => t.id === id);
+    if (existing?.loanId != null) {
+      throw new Error(LOAN_INCOME_ERROR);
+    }
     const error = overdraftError([], (t) => t.id === id);
     if (error) {
       throw error;
     }
     const removedIds = [...withReversals(state.ledger, [id])];
-    await removeTransactions([id]);
+    await removeIncome(id);
     dispatch({ type: "REMOVE_TRANSACTIONS", payload: removedIds });
   });
 

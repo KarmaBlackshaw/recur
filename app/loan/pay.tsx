@@ -4,7 +4,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { Controller } from "react-hook-form";
 import { useAppForm } from "@/utils/useAppForm";
-import Animated, { FadeIn, FadeOut, useReducedMotion } from "react-native-reanimated";
 import dayjs from "dayjs";
 import { orderBy } from "@/utils/collections";
 import Feather from "@expo/vector-icons/Feather";
@@ -19,6 +18,7 @@ import { AppSelectField } from "@/components/ui/AppSelectField";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { TransferInButton } from "@/components/accounts/TransferInButton";
 import { LoanSplitPreview } from "@/components/loans/LoanSplitPreview";
+import { PaymentCallout } from "@/components/loans/PaymentCallout";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { useLoans } from "@/context/LoanContext";
@@ -26,6 +26,8 @@ import { useAccounts } from "@/context/AccountContext";
 import { maxPaymentOn } from "@/utils/loans/maxPaymentOn";
 import { canEditPayment } from "@/utils/loans/canEditPayment";
 import { deletePaymentMessage } from "@/utils/loans/deletePaymentMessage";
+import { paymentEditNotices } from "@/utils/loans/paymentEditNotices";
+import type { TPaymentEditPlan } from "@/utils/loans/planPaymentEdit";
 import { splitLoanPayment, type TLoanPaymentSplit, type TLoanPaymentTarget } from "@/utils/loans/splitLoanPayment";
 import { formatAmount } from "@/utils/formatAmount";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
@@ -49,7 +51,6 @@ interface FormProps {
 
 function PaymentForm({ choices, payment }: FormProps) {
   const accountSheetRef = useRef<AccountPickerSheetRef>(null);
-  const isReducedMotion = useReducedMotion();
   const loans = useLoans();
   const { accounts, activeAccounts, transactions, overdraftError, nameOf } = useAccounts();
   const depositAccounts = activeAccounts.filter((a) => a.type !== "credit");
@@ -123,15 +124,28 @@ function PaymentForm({ choices, payment }: FormProps) {
     }
   }, [transactions]);
 
-  // Only an edit can lower a balance: a smaller repayment, or one moved to another account.
-  function amountOverdraft(amount: string) {
-    if (!payment) {
+  // What saving the edit does to the repayment's Overpayment income. Nothing to plan for a new payment or an
+  // unusable amount (a NaN amount would read as unsettled and plan a delete).
+  function planFor({ amount, accountId, paidAt }: FormValues) {
+    const parsed = parseFloat(amount);
+    if (!payment || isNaN(parsed) || parsed < 0.01) {
       return undefined;
     }
-    return overdraftError(
-      [{ accountId: getValues("accountId"), amount: parseFloat(amount) }],
-      (t) => t.id === payment.id
-    );
+    return loans.paymentEditPlan(payment.id, {
+      loanId: choices[0].id,
+      accountId,
+      amount: parsed,
+      paidAt: stampPickedDay(paidAt, payment.createdAt),
+    });
+  }
+
+  // Only an edit can lower a balance: a smaller repayment, or one moved to another account. The plan's removed or
+  // moved Overpayment income counts too.
+  function overdraftOf(plan: TPaymentEditPlan | undefined) {
+    if (!plan) {
+      return undefined;
+    }
+    return overdraftError(plan.changes, (t) => plan.replacedIds.includes(t.id));
   }
 
   function validateAmount(value: string, values: FormValues) {
@@ -150,7 +164,7 @@ function PaymentForm({ choices, payment }: FormProps) {
         today,
       });
     if (checked.unplaced <= 0 || fitsEdit) {
-      return amountOverdraft(value)?.message ?? true;
+      return overdraftOf(planFor(values))?.message ?? true;
     }
     const hasExcess = excessOf(checked) > 0;
     if (hasExcess) {
@@ -263,41 +277,57 @@ function PaymentForm({ choices, payment }: FormProps) {
           control={control}
           name="amount"
           rules={{ validate: validateAmount }}
-          render={({ field: { value, onChange, onBlur }, fieldState }) => (
-            <>
-              <AppTextInput
-                autoFocus={!isEditing}
-                label="Amount (₱)"
-                isAmount
-                value={value}
-                onChangeText={onChange}
-                onBlur={onBlur}
-                placeholder="0.00"
-                error={
-                  fieldState.isTouched || amountOverdraft(value) || (split.unplaced > 0 && excess === 0)
-                    ? fieldState.error?.message
-                    : undefined
-                }
-              />
-              <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
-            </>
-          )}
+          render={({ field: { value, onChange, onBlur }, fieldState }) => {
+            // watch, not getValues, so the notice re-renders when the account or date is picked.
+            const values: FormValues = { amount: value, accountId: watch("accountId"), paidAt: watch("paidAt") };
+            const plan = planFor(values);
+            const overdraft = overdraftOf(plan);
+            const notices = plan
+              ? paymentEditNotices({ plan, borrower: choices[0].borrower, accountNameOf: nameOf })
+              : [];
+            const isNoticeShown =
+              notices.length > 0 && (fieldState.error == null || fieldState.error.message === overdraft?.message);
+            return (
+              <>
+                <AppTextInput
+                  autoFocus={!isEditing}
+                  label="Amount (₱)"
+                  isAmount
+                  value={value}
+                  onChangeText={onChange}
+                  onBlur={onBlur}
+                  placeholder="0.00"
+                  error={
+                    fieldState.isTouched || overdraft || (split.unplaced > 0 && excess === 0)
+                      ? fieldState.error?.message
+                      : undefined
+                  }
+                />
+                <TransferInButton fieldError={fieldState.error?.message} overdraft={overdraft} />
+                {isNoticeShown && (
+                  <View className="gap-1">
+                    {notices.map(({ tone, title, subtitle }, i) => (
+                      <PaymentCallout
+                        key={title}
+                        tone={tone}
+                        title={title}
+                        subtitle={subtitle}
+                        testID={i === 0 ? "loan-pay-notice" : `loan-pay-notice-${i + 1}`}
+                      />
+                    ))}
+                  </View>
+                )}
+              </>
+            );
+          }}
         />
         {excess > 0 && (
-          <Animated.View
-            entering={isReducedMotion ? undefined : FadeIn.duration(150)}
-            exiting={isReducedMotion ? undefined : FadeOut.duration(150)}
-            className="flex-row items-center gap-3 rounded-xl border border-paid/20 bg-paid/10 px-4 py-3 mt-1 mb-1"
-            accessibilityLiveRegion="polite"
-          >
-            <Feather name="plus-circle" size={18} color={colors.paid} />
-            <View className="flex-1">
-              <AppText variant="body-bold" className="text-paid">
-                {`${formatAmount(excess)} more than owed`}
-              </AppText>
-              <AppText variant="meta">{`Saved as ${OVERPAYMENT_CATEGORY} income`}</AppText>
-            </View>
-          </Animated.View>
+          <PaymentCallout
+            tone="positive"
+            title={`${formatAmount(excess)} more than owed`}
+            subtitle={`Saved as ${OVERPAYMENT_CATEGORY} income`}
+            testID="loan-pay-excess"
+          />
         )}
         {split.total >= 0.01 && (
           <TouchableOpacity

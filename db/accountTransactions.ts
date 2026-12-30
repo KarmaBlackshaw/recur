@@ -168,20 +168,47 @@ export async function removeTransfer(transferId: string): Promise<void> {
 export async function updateIncome(id: string, input: IncomeInput): Promise<void> {
   const db = await getDB();
   await db.runAsync(
-    `UPDATE account_transactions SET account_id = ?, amount = ?, category = ?, note = ?, created_at = ? WHERE id = ? AND kind = 'income' AND ${LIVE_SQL}`,
+    `UPDATE account_transactions SET account_id = ?, amount = ?, category = ?, note = ?, created_at = ? WHERE id = ? AND kind = 'income' AND loan_id IS NULL AND ${LIVE_SQL}`,
     [input.accountId, input.amount, input.category, input.note, input.receivedAt, id]
   );
 }
 
+// Loan income (the Overpayment row) is edited through its loan, never on its own.
+export async function removeIncome(id: string): Promise<void> {
+  const db = await getDB();
+  await db.runAsync("DELETE FROM account_transactions WHERE id = ? AND kind = 'income' AND loan_id IS NULL", [id]);
+}
+
+export type TLoanExcessWrite =
+  | { kind: "delete"; id: string }
+  | { kind: "update"; id: string; accountId: string; createdAt: string };
+
+// Saves the edited payment and its Overpayment income changes in one transaction. Edits hard-write: no reversal rows.
 export async function updateLoanPayment(
   id: string,
-  p: { accountId: string; amount: number; paidAt: string }
+  p: { accountId: string; amount: number; paidAt: string },
+  excessWrites: TLoanExcessWrite[]
 ): Promise<void> {
   const db = await getDB();
-  await db.runAsync(
-    `UPDATE account_transactions SET account_id = ?, amount = ?, created_at = ? WHERE id = ? AND kind = 'loan_in' AND ${LIVE_SQL}`,
-    [p.accountId, p.amount, p.paidAt, id]
-  );
+  await withWriteTransaction(db, async (txn) => {
+    await txn.runAsync(
+      `UPDATE account_transactions SET account_id = ?, amount = ?, created_at = ? WHERE id = ? AND kind = 'loan_in' AND ${LIVE_SQL}`,
+      [p.accountId, p.amount, p.paidAt, id]
+    );
+    for (const excess of excessWrites) {
+      if (excess.kind === "delete") {
+        await txn.runAsync(
+          `DELETE FROM account_transactions WHERE id = ? AND kind = 'income' AND loan_id IS NOT NULL AND ${LIVE_SQL}`,
+          [excess.id]
+        );
+      } else {
+        await txn.runAsync(
+          `UPDATE account_transactions SET account_id = ?, created_at = ? WHERE id = ? AND kind = 'income' AND loan_id IS NOT NULL AND ${LIVE_SQL}`,
+          [excess.accountId, excess.createdAt, excess.id]
+        );
+      }
+    }
+  });
 }
 
 export async function remove(ids: string[]): Promise<void> {

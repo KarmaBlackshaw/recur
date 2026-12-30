@@ -2,18 +2,16 @@ import { useMemo } from "react";
 import { sumBy } from "@/utils/collections";
 import { useAccounts } from "@/context/AccountContext";
 import { isInPeriod } from "@/utils/dateHelpers";
-import { notPaidOffTotal } from "@/utils/activity/notPaidOffTotal";
 import type { ActivityEntry } from "@/components/DayGroupedExpenseList";
 import type { ActivityFeed } from "@/utils/useActivityFeed";
 import type { ActivitySegment, Period, TransactionKind } from "@/types";
 
 export function usePeriodActivity(feed: ActivityFeed, year: number, month: number, period: Period) {
-  const { isCharged, isTxnCharged, transactions } = useAccounts();
+  const { transactions } = useAccounts();
 
   return useMemo(() => {
     const inPeriod = ({ effDate }: { effDate: Date }) => isInPeriod(effDate, year, month, period);
     const charged = feed.charged.filter(inPeriod);
-    const notPaidOff = notPaidOffTotal(charged, { isTxnCharged, isCharged });
     const periodTxnTotal = (kind: TransactionKind) =>
       sumBy(
         transactions.filter((t) => t.kind === kind).map((t) => ({ effDate: new Date(t.createdAt), amount: Math.abs(t.amount) })).filter(inPeriod),
@@ -33,7 +31,6 @@ export function usePeriodActivity(feed: ActivityFeed, year: number, month: numbe
     const transferIncome = sumBy(transfers, "earned");
     return {
       byFilter,
-      notPaidOff,
       fees,
       transferIncome,
       lent: sumBy(loans, (entry) => (entry.kind === "loan" ? entry.amount : 0)),
@@ -42,5 +39,5 @@ export function usePeriodActivity(feed: ActivityFeed, year: number, month: numbe
       paidTotal: sumBy(byFilter.paid, "amount") + fees,
       chargedTotal: sumBy(charged, "amount"),
     };
-  }, [feed, transactions, isCharged, isTxnCharged, year, month, period]);
+  }, [feed, transactions, year, month, period]);
 }

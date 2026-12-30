@@ -14,7 +14,8 @@ import { AppSelectField } from "@/components/ui/AppSelectField";
 import { AppTextInput } from "@/components/ui/AppTextInput";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { alertFailure } from "@/utils/accounts/alertFailure";
-import { isBillTbd } from "@/utils/cardBills";
+import { isBillCard } from "@/utils/accounts/isBillCard";
+import { billDates, isBillTbd } from "@/utils/cardBills";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { formatAmount } from "@/utils/formatAmount";
 import type { CardBill } from "@/types";
@@ -61,9 +62,24 @@ export const CardBillSheet = forwardRef<CardBillSheetRef>(function CardBillSheet
   const amountField = (b: CardBill) => (isBillTbd(b) ? "" : b.amount.toFixed(2));
   // A TBD bill owes ₱0 so it reads as paid: it takes a statement amount before it can be paid.
   const isPayable = bill != null && !bill.isPaid;
-  // A payment on or before the cut-off counts in the statement itself, not as paying this bill.
-  const firstPayDay =
-    bill && dayjs(bill.cutoff).isBefore(dayjs(), "day") ? dayjs(bill.cutoff).add(1, "day").toDate() : undefined;
+  // A payment on or before the cut-off counts in the statement itself. Once the cut-off has passed, "Paid on" starts
+  // the day after it; while it is still ahead, it starts the day after the previous cut-off, so the payment stays
+  // inside this bill's own cycle and pays it (paysBillEarly).
+  const firstPayDay = (() => {
+    if (!bill) {
+      return undefined;
+    }
+    if (dayjs(bill.cutoff).isBefore(dayjs(), "day")) {
+      return dayjs(bill.cutoff).add(1, "day").toDate();
+    }
+    if (!isBillCard(bill.account)) {
+      return undefined;
+    }
+    const prev = dayjs(new Date(bill.year, bill.month, 1)).subtract(1, "month");
+    const { cutoff } = billDates(bill.account.statementDay, bill.account.dueDay, prev.year(), prev.month());
+    const start = dayjs(cutoff).add(1, "day");
+    return start.isAfter(dayjs(), "day") ? new Date() : start.toDate();
+  })();
   const paymentField = (owed: number) => (owed > 0 ? owed.toFixed(2) : "");
   const fromId = payForm.watch("fromId");
   const sourceName = sources.find((a) => a.id === fromId)?.name ?? "";
@@ -113,7 +129,11 @@ export const CardBillSheet = forwardRef<CardBillSheetRef>(function CardBillSheet
     await saveAmount(parseFloat(amount));
   });
 
-  async function payCard(cardId: string, { amount, paidAt, fromId: sourceId, fee, note }: PaymentFormValues) {
+  async function payCard(
+    cardId: string,
+    { amount, paidAt, fromId: sourceId, fee, note }: PaymentFormValues,
+    due: { year: number; month: number }
+  ) {
     try {
       await accounts.transfer({
         fromId: sourceId,
@@ -124,6 +144,7 @@ export const CardBillSheet = forwardRef<CardBillSheetRef>(function CardBillSheet
         incomeAccountId: cardId,
         note: note.trim() || null,
         createdAt: paidAt,
+        bill: due,
       });
     } catch (e) {
       console.error("Card payment failed", e);
@@ -137,7 +158,8 @@ export const CardBillSheet = forwardRef<CardBillSheetRef>(function CardBillSheet
       return;
     }
     const cardId = bill.account.id;
-    sheetRef.current?.dismiss(() => payCard(cardId, values));
+    const due = { year: bill.year, month: bill.month };
+    sheetRef.current?.dismiss(() => payCard(cardId, values, due));
   });
 
   return (

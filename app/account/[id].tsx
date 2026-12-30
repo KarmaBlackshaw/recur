@@ -21,6 +21,8 @@ import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { colors } from "@/constants/theme";
 import { isBillTbd } from "@/utils/cardBills";
 import { nextOccurrence } from "@/utils/dateHelpers";
+import { payBillTarget } from "@/utils/accounts/payBillTarget";
+import { dueBillFor } from "@/utils/accounts/dueBillFor";
 import { formatAmount } from "@/utils/formatAmount";
 import { reminderLabel } from "@/utils/reminders";
 import { useRefreshControl } from "@/utils/useRefreshControl";
@@ -36,14 +38,16 @@ import {
   type FeatherIconName,
 } from "@/types";
 
-function ActionButton({ icon, label, onPress, disabled }: {
+function ActionButton({ icon, label, onPress, disabled, testID }: {
   icon: FeatherIconName;
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  testID?: string;
 }) {
   return (
     <TouchableOpacity
+      testID={testID}
       className={`flex-1 min-h-[56px] rounded-xl bg-primary/15 items-center justify-center gap-1 ${disabled ? "opacity-40" : ""}`}
       onPress={onPress}
       disabled={disabled}
@@ -124,32 +128,21 @@ export default function AccountDetailScreen() {
     !isArchived && accounts.activeAccounts.length > 1 && accounts.activeAccounts.some((a) => a.type !== "credit");
   const isTransferBlocked = !isArchived && !canTransfer;
 
-  const openBill = useMemo(() => {
-    if (!isCredit) {
-      return undefined;
-    }
-    const now = dayjs();
-    const next = now.add(1, "month");
-    const bills = [...accounts.getCardBills(now.year(), now.month()), ...accounts.getCardBills(next.year(), next.month())]
-      .filter((b) => b.account.id === id && !b.isPaid && b.remaining > 0);
-    return orderBy(bills, "dueDate", "asc")[0];
-  }, [accounts.getCardBills, id, isCredit]);
-
-  const dueDay = account?.dueDay;
-  const dueBill = useMemo(() => {
-    if (!isCredit || isArchived || dueDay == null) {
-      return undefined;
-    }
-    const due = dayjs(nextOccurrence(dueDay));
-    return accounts.getCardBills(due.year(), due.month()).find((b) => b.account.id === id);
-  }, [accounts.getCardBills, dueDay, id, isArchived, isCredit]);
+  const payTarget = useMemo(
+    () => (account ? payBillTarget({ account, getCardBills: accounts.getCardBills, today: new Date() }) : undefined),
+    [accounts.getCardBills, account]
+  );
+  const dueBill = useMemo(
+    () => (account ? dueBillFor({ account, getCardBills: accounts.getCardBills, today: new Date() }) : undefined),
+    [accounts.getCardBills, account]
+  );
 
   function openPayOrTransfer() {
     if (!account) {
       return;
     }
-    if (openBill) {
-      billSheetRef.current?.present(openBill);
+    if (payTarget) {
+      billSheetRef.current?.present(payTarget);
       return;
     }
     // With nothing owed, a card is paid ahead through the Transfer screen, which reads "Pay <card> bill" for a card.
@@ -346,6 +339,7 @@ export default function AccountDetailScreen() {
                     label={isCredit ? "Pay bill" : "Transfer"}
                     onPress={openPayOrTransfer}
                     disabled={!canTransfer}
+                    testID={isCredit ? "pay-bill-button" : undefined}
                   />
                 </>
               )}

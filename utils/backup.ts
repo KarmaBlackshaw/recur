@@ -36,7 +36,7 @@ import {
   type TransferTemplate,
 } from '@/types';
 
-const BACKUP_VERSION = 11;
+const BACKUP_VERSION = 12;
 
 // The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
 const BACKUP_PREFERENCE_KEYS = [
@@ -65,7 +65,7 @@ interface BackupLoanPhoto {
 }
 
 interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
   exportedAt: string;
   expenses: Expense[];
   categories: string[];
@@ -83,9 +83,10 @@ interface BackupFile {
 
 type BackupContents = Required<Omit<BackupFile, 'version' | 'exportedAt'>>;
 
-type TBackupTransaction = Omit<AccountTransaction, 'reversesId' | 'repaymentId'> & {
+type TBackupTransaction = Omit<AccountTransaction, 'reversesId' | 'repaymentId' | 'isStatementAware'> & {
   reversesId?: string | null;
   repaymentId?: string | null;
+  isStatementAware?: boolean | null;
 };
 
 type TBackupLoan = Omit<Loan, 'revertedAt' | 'photos'> & { revertedAt?: string | null; photos?: string[] };
@@ -137,6 +138,10 @@ function isOptionalString(value: unknown): value is string | null | undefined {
   return value === undefined || value === null || typeof value === 'string';
 }
 
+function isOptionalBoolean(value: unknown): value is boolean | null | undefined {
+  return value === undefined || value === null || typeof value === 'boolean';
+}
+
 function isArrayOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
   return Array.isArray(value) && value.every(isItem);
 }
@@ -172,6 +177,7 @@ function isValidTransaction(value: unknown): value is TBackupTransaction {
     typeof value.createdAt === 'string' &&
     isOptionalString(value.reversesId) &&
     isOptionalString(value.repaymentId) &&
+    isOptionalBoolean(value.isStatementAware) &&
     (value.kind === 'reversal') === (typeof value.reversesId === 'string')
   );
 }
@@ -316,6 +322,7 @@ function parseBackup(content: string): BackupContents {
       ...transaction,
       reversesId: transaction.reversesId ?? null,
       repaymentId: transaction.repaymentId ?? null,
+      isStatementAware: transaction.isStatementAware ?? false,
     })),
     loans: loans.map((loan) => ({ ...loan, revertedAt: loan.revertedAt ?? null, photos: loan.photos ?? [] })),
     months,

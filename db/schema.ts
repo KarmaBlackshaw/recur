@@ -342,6 +342,9 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!txnCols.some((c) => c.name === "repayment_id")) {
     await db.execAsync("ALTER TABLE account_transactions ADD COLUMN repayment_id TEXT");
   }
+  if (!txnCols.some((c) => c.name === "statement_aware")) {
+    await db.execAsync("ALTER TABLE account_transactions ADD COLUMN statement_aware INTEGER");
+  }
   await db.execAsync(
     "CREATE INDEX IF NOT EXISTS idx_txn_account ON account_transactions(account_id)"
   );

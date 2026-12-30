@@ -7,9 +7,10 @@ import type { OverdraftError } from "@/utils/accounts/OverdraftError";
 interface TransferInButtonProps {
   fieldError: string | undefined;
   overdraft: OverdraftError | undefined;
+  onPress?: (overdraft: OverdraftError) => void;
 }
 
-export function TransferInButton({ fieldError, overdraft }: TransferInButtonProps) {
+export function TransferInButton({ fieldError, overdraft, onPress }: TransferInButtonProps) {
   if (!overdraft || overdraft.message !== fieldError || overdraft.account.archivedAt) {
     return null;
   }
@@ -21,7 +22,14 @@ export function TransferInButton({ fieldError, overdraft }: TransferInButtonProp
       className="self-start mb-2"
       hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
       accessibilityLabel={`Transfer ${formatAmount(overdraft.shortfall)} into ${overdraft.account.name}`}
-      onPress={() => transferIn(overdraft)}
+      testID="transfer-in-button"
+      onPress={() => {
+        if (onPress) {
+          onPress(overdraft);
+          return;
+        }
+        transferIn(overdraft);
+      }}
     />
   );
 }

@@ -1,9 +1,11 @@
-import React, { createContext, useContext, useMemo, useRef } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
 import dayjs from "dayjs";
+import { useNavigationContainerRef } from "expo-router";
 import { PayConfirmSheet, type PayConfirmSheetRef } from "@/components/PayConfirmSheet";
-import { PaySheet, type PayConfirmation, type PaySheetRef, type PayTarget } from "@/components/PaySheet";
+import { PaySheet, type PayConfirmation, type PayDraft, type PaySheetRef, type PayTarget } from "@/components/PaySheet";
 import { AppButton } from "@/components/ui/AppButton";
+import type { SheetFooter } from "@/components/ui/AppBottomSheet";
 import { useAccounts } from "@/context/AccountContext";
 import { useExpenses, type UndoMonth } from "@/context/ExpenseContext";
 import { useSnackbar } from "@/context/SnackbarContext";
@@ -13,6 +15,10 @@ import { openExpense } from "@/utils/expenses/openExpense";
 import { successHaptic } from "@/utils/haptics";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { transferIn } from "@/utils/accounts/transferIn";
+import { focusedRouteKeys } from "@/utils/navigation/focusedRouteKeys";
+import { parkedDraftStep } from "@/utils/navigation/parkedDraftStep";
+import { returnToOrigin } from "@/utils/navigation/returnToOrigin";
 import { formatAmount } from "@/utils/formatAmount";
 import { round } from "@/utils/round";
 import type { AccountTransaction, Expense } from "@/types";
@@ -32,6 +38,11 @@ interface PayFlowValue {
   revertPayment: (expense: Expense, payment: AccountTransaction) => Promise<void>;
 }
 
+interface TParkedPayDraft {
+  draft: PayDraft;
+  origin: string[];
+}
+
 const PayFlowContext = createContext<PayFlowValue | null>(null);
 
 function cycleSuffix(year: number, month: number): string {
@@ -42,6 +53,8 @@ function cycleSuffix(year: number, month: number): string {
 export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   const paySheetRef = useRef<PaySheetRef>(null);
   const payConfirmRef = useRef<PayConfirmSheetRef>(null);
+  const [parked, setParked] = useState<TParkedPayDraft | null>(null);
+  const navigation = useNavigationContainerRef();
   const {
     getBillProgress,
     getMonthStatus,
@@ -53,6 +66,33 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   } = useExpenses();
   const { getPayments } = useAccounts();
   const snackbar = useSnackbar();
+
+  useEffect(() => {
+    if (parked == null) {
+      return;
+    }
+    let hasLeft = false;
+    let isDone = false;
+    const check = () => {
+      if (isDone) {
+        return;
+      }
+      const step = parkedDraftStep(returnToOrigin(navigation.getRootState(), parked.origin), hasLeft);
+      hasLeft = step.hasLeft;
+      if (step.action === "restore") {
+        isDone = true;
+        setParked(null);
+        paySheetRef.current?.restore(parked.draft);
+        return;
+      }
+      if (step.action === "drop") {
+        isDone = true;
+        setParked(null);
+      }
+    };
+    check();
+    return navigation.addListener("state", check);
+  }, [parked]);
 
   async function run(action: string, message: string, write: () => Promise<UndoMonth>) {
     try {
@@ -71,10 +111,20 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     return run(`mark ${title} ${verb}`, `${title}${cycleSuffix(year, month)} marked ${verb}`, write);
   }
 
+  function presentPaySheet(target: PayTarget, footer?: SheetFooter): void {
+    setParked(null);
+    paySheetRef.current?.present(target, footer);
+  }
+
+  function transferInFromPaySheet(draft: PayDraft, overdraft: OverdraftError): void {
+    setParked({ draft, origin: focusedRouteKeys(navigation.getRootState()) });
+    transferIn(overdraft);
+  }
+
   async function payOrAsk(target: PayTarget): Promise<void> {
     const { expense, year, month } = target;
     if (getBillProgress(expense, year, month).bill == null) {
-      paySheetRef.current?.present(target);
+      presentPaySheet(target);
       return;
     }
     if (await payConfirmRef.current?.ask(target)) {
@@ -139,7 +189,7 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
 
   function openBillSheet(target: PayTarget) {
     const { expense, year, month } = target;
-    paySheetRef.current?.present(target, (dismiss) => (
+    presentPaySheet(target, (dismiss) => (
       <AppButton
         label="Details"
         variant="tonal"
@@ -155,13 +205,13 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     () => ({
       pay: (expense, year, month) => payOrAsk({ expense, year, month }),
       unpay,
-      openPaySheet: (expense, year, month) => paySheetRef.current?.present({ expense, year, month }),
+      openPaySheet: (expense, year, month) => presentPaySheet({ expense, year, month }),
       openBillSheet: (expense, year, month) => openBillSheet({ expense, year, month }),
       openPaymentSheet: (expense, { id, cycleYear, cycleMonth }) => {
         if (cycleYear == null || cycleMonth == null) {
           return;
         }
-        paySheetRef.current?.present({ expense, year: cycleYear, month: cycleMonth, paymentId: id });
+        presentPaySheet({ expense, year: cycleYear, month: cycleMonth, paymentId: id });
       },
       revertPayment,
     }),
@@ -192,7 +242,7 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   return (
     <PayFlowContext.Provider value={value}>
       {children}
-      <PaySheet ref={paySheetRef} onConfirm={confirm} />
+      <PaySheet ref={paySheetRef} onConfirm={confirm} onTransferIn={transferInFromPaySheet} />
       <PayConfirmSheet ref={payConfirmRef} />
     </PayFlowContext.Provider>
   );

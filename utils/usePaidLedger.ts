@@ -4,6 +4,7 @@ import { groupBy, keyBy, orderBy } from "@/utils/collections";
 import { useExpenses } from "@/context/ExpenseContext";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
+import { netInterest } from "@/utils/accounts/netInterest";
 import { effectivePaidDate } from "@/utils/dateHelpers";
 import { monthKey } from "@/utils/monthKey";
 import type { Account, AccountTransaction, Expense, Loan } from "@/types";
@@ -268,7 +269,7 @@ export function useInterestCredits(): InterestEntry[] {
           interest: t,
           accountName: accountsById[t.accountId]?.name,
           effDate: dayjs(t.createdAt).toDate(),
-          amount: t.amount - tax,
+          amount: netInterest(t.amount, tax),
           tax,
         };
       });

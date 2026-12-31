@@ -1,0 +1,9 @@
+First test release of Recur.
+
+Bills: monthly, yearly and one-off, with TBD amounts for bills that change.
+Reminders before each due date.
+Accounts: bank accounts, e-wallets, credit cards and cash, with transfers.
+Loans: money you lent, repayments and what is still owed.
+Activity and Stats, backup export and import, optional app lock, and two Android widgets.
+
+Tell us what breaks or feels wrong.

@@ -1,0 +1,177 @@
+<!doctype html>
+<!--
+  Recur · Google Play feature graphic (1024 x 500), Option B refined (one straight phone).
+  Tokens and type from DESIGN.md; icons are Feather (MIT), drawn inline. Fonts load from local
+  files (run `npm install` first), and html.ready marks every face loaded. Render from the repo root:
+    npx -y playwright@1.64.1 screenshot --viewport-size="1024, 500" --wait-for-selector=html.ready \
+      file://$PWD/store/google-play/source/feature-graphic.html "$TMPDIR/fg-raw.png"
+  then sharp(raw).flatten({ background: "#161618" }).removeAlpha().png() -> store/google-play/feature-graphic.png
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Recur · Play feature graphic</title>
+<style>
+  @font-face {
+    font-family: "Oswald";
+    font-weight: 400;
+    src: url("../../../assets/fonts/oswald/Oswald-Regular.ttf");
+  }
+  @font-face {
+    font-family: "Oswald";
+    font-weight: 500;
+    src: url("../../../assets/fonts/oswald/Oswald-Medium.ttf");
+  }
+  @font-face {
+    font-family: "Quicksand";
+    font-weight: 500;
+    src: url("../../../node_modules/@expo-google-fonts/quicksand/500Medium/Quicksand_500Medium.ttf");
+  }
+  @font-face {
+    font-family: "Quicksand";
+    font-weight: 600;
+    src: url("../../../node_modules/@expo-google-fonts/quicksand/600SemiBold/Quicksand_600SemiBold.ttf");
+  }
+  @font-face {
+    font-family: "Quicksand";
+    font-weight: 700;
+    src: url("../../../node_modules/@expo-google-fonts/quicksand/700Bold/Quicksand_700Bold.ttf");
+  }
+
+  :root {
+    --bg: #161618;
+    --surface: #1c1c1e;
+    --hair: rgba(255, 255, 255, 0.07);
+    --ink: #ffffff;
+    --t2: rgba(255, 255, 255, 0.65);
+    --t3: rgba(255, 255, 255, 0.5);
+    --indigo: #6366f1;
+    --peri: #818cf8;
+    --mint: #34d399;
+    --coral: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { margin: 0; overflow: hidden; background: var(--bg); }
+
+  /* ---------- Recur's own components ---------- */
+  .fg {
+    position: relative; width: 1024px; height: 500px; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font-family: "Quicksand", sans-serif; font-weight: 500;
+    -webkit-font-smoothing: antialiased; --s: 1;
+  }
+  .fg svg.ic { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  .band { display: flex; align-items: center; gap: calc(6px * var(--s)); font: 700 calc(10.5px * var(--s))/1 "Quicksand"; letter-spacing: 0.12em; text-transform: uppercase; }
+  .band svg.ic { width: calc(13px * var(--s)); height: calc(13px * var(--s)); }
+  .band .tot { margin-left: auto; font: 500 calc(13px * var(--s))/1 "Oswald"; letter-spacing: 0; color: var(--t2); }
+  .coral { color: var(--coral); }
+
+  .row { display: flex; align-items: center; gap: calc(10.5px * var(--s)); min-height: calc(56px * var(--s)); }
+  .tile { flex: none; width: calc(36px * var(--s)); height: calc(36px * var(--s)); border-radius: calc(10.5px * var(--s)); display: grid; place-items: center; background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.9); }
+  .tile svg.ic { width: calc(17px * var(--s)); height: calc(17px * var(--s)); }
+  .tile.t-coral { background: rgba(248, 113, 113, 0.15); color: var(--coral); }
+  .r-main { flex: 1; min-width: 0; }
+  .r-title { font: 700 calc(14px * var(--s))/1.3 "Quicksand"; white-space: nowrap; }
+  .r-meta { font: 500 calc(10.5px * var(--s))/1.35 "Quicksand"; color: var(--t2); white-space: nowrap; }
+  .r-end { text-align: right; }
+  .r-amt { font: 400 calc(16px * var(--s))/1.25 "Oswald"; white-space: nowrap; }
+  .r-cap { font: 500 calc(10.5px * var(--s))/1.35 "Quicksand"; color: var(--t2); white-space: nowrap; }
+  /* Swipe-right "Pay" reveal, as components/ui/SwipeableRow.tsx draws ExpenseCard's leftAction fully open:
+     an 80 wide paid/15 box (my-1.5, rounded-2xl) with a 20 check and a meta "Pay" label; the row slides 100 right. */
+  .swipe { position: relative; }
+  .swipe .row { transform: translateX(calc(100px * var(--s))); }
+  .reveal { position: absolute; left: 0; top: calc(6px * var(--s)); bottom: calc(6px * var(--s)); width: calc(80px * var(--s)); border-radius: calc(16px * var(--s)); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(4px * var(--s)); background: rgba(52, 211, 153, 0.15); color: var(--mint); font: 500 calc(12px * var(--s))/1.35 "Quicksand"; }
+  .reveal svg.ic { width: calc(20px * var(--s)); height: calc(20px * var(--s)); }
+  .fg .r-cap.coral { color: var(--coral); }
+
+  /* ---------- Option B: one straight phone ---------- */
+  .fg-b .field { position: absolute; left: 640px; top: 0; right: 0; bottom: 0; background: var(--indigo); }
+  .fg-b .copy { position: absolute; left: 154px; top: 0; bottom: 0; width: 380px; display: flex; flex-direction: column; justify-content: center; }
+  .fg-b h1 { font: 500 56px/1.06 "Oswald"; letter-spacing: -0.005em; }
+  .fg-b .sub { margin-top: 18px; font: 600 19px/1.45 "Quicksand"; color: var(--t2); }
+  .fg-b .sign { margin-top: 26px; font: 500 30px/1 "Oswald"; }
+  .fg-b .phone {
+    position: absolute; left: 574px; top: 48px; width: 360px; height: 620px;
+    padding: 8px; border-radius: 44px; background: #0e0e10;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 48px rgba(10, 10, 30, 0.45);
+  }
+  .fg-b .screen { --s: 1; width: 100%; height: 100%; border-radius: 36px; overflow: hidden; background: var(--bg); padding: calc(12px * var(--s)) calc(17.5px * var(--s)) 0; }
+  .fg-b .status { display: flex; align-items: center; justify-content: space-between; padding: calc(6px * var(--s)) calc(8px * var(--s)) 0; font: 700 calc(14px * var(--s))/1 "Quicksand"; }
+  .fg-b .greet { margin-top: calc(22px * var(--s)); font: 700 calc(10.5px * var(--s))/1 "Quicksand"; letter-spacing: 0.12em; color: var(--t2); }
+  .fg-b .month { margin-top: calc(12px * var(--s)); border-radius: calc(14px * var(--s)); background: var(--surface); border: 1px solid var(--hair); padding: calc(16px * var(--s)) calc(16px * var(--s)) calc(4px * var(--s)); }
+  .fg-b .m-top { display: flex; align-items: stretch; justify-content: space-between; padding-bottom: calc(12px * var(--s)); border-bottom: 1px solid var(--hair); }
+  .fg-b .ov { font: 700 calc(10.5px * var(--s))/1 "Quicksand"; letter-spacing: 0.12em; text-transform: uppercase; color: var(--t2); }
+  /* D8: amounts sized to read at ~390 px wide (hero >= 40 px, rows >= 28 px at 1024). */
+  .fg-b .hero-amt { margin-top: calc(8px * var(--s)); font: 500 calc(40px * var(--s))/1 "Oswald"; }
+  .fg-b .r-amt { font-size: calc(28px * var(--s)); }
+  .fg-b .rec { text-align: right; display: flex; flex-direction: column; justify-content: space-between; }
+  .fg-b .rec .v { margin-top: calc(8px * var(--s)); font: 400 calc(17px * var(--s))/1 "Oswald"; color: var(--mint); }
+  .fg-b .link { display: flex; align-items: center; gap: calc(10px * var(--s)); height: calc(44px * var(--s)); font: 600 calc(13px * var(--s))/1 "Quicksand"; }
+  .fg-b .link svg.ic { width: calc(16px * var(--s)); height: calc(16px * var(--s)); color: var(--peri); }
+  .fg-b .link .v { margin-left: auto; font: 400 calc(17px * var(--s))/1 "Oswald"; }
+  .fg-b .link .chev { color: var(--t3); }
+  .fg-b .band { margin-top: calc(22px * var(--s)); margin-bottom: calc(4px * var(--s)); }
+</style>
+<script>
+  // Adds html.ready once every face the graphic uses has loaded, so the render never captures fallback fonts.
+  const FACES = ['400 16px "Oswald"', '500 16px "Oswald"', '500 16px "Quicksand"', '600 16px "Quicksand"', '700 16px "Quicksand"'];
+  Promise.all(FACES.map((face) => document.fonts.load(face))).then((loaded) => {
+    if (loaded.every((faces) => faces.length > 0)) {
+      document.documentElement.classList.add("ready");
+    }
+  });
+</script>
+</head>
+<body>
+<!-- Feather icon set (MIT), the glyph family Recur uses. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+    <symbol id="i-card" viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  </defs>
+</svg>
+
+<div class="fg fg-b" id="fg">
+  <div class="field"></div>
+  <div class="copy">
+    <h1>See what's due,<br />pay it in a tap.</h1>
+    <p class="sub">Bills, accounts, credit cards and money you've lent, in pesos. No sign-up, no ads, works offline.</p>
+    <div class="sign">Recur</div>
+  </div>
+  <div class="phone">
+    <div class="screen">
+      <div class="status"><span>9:41</span><svg width="44" height="11" viewBox="0 0 44 11" fill="#fff"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="6" rx="1"/><rect x="10" y="2.5" width="3" height="8.5" rx="1"/><rect x="15" y="0" width="3" height="11" rx="1"/><rect x="23.5" y="0.5" width="17" height="10" rx="2.5" fill="none" stroke="#fff" stroke-opacity=".5"/><rect x="25.5" y="2.5" width="11" height="6" rx="1"/><rect x="41.5" y="3.5" width="1.5" height="4" rx=".75" fill-opacity=".5"/></svg></div>
+      <div class="greet">GOOD EVENING · FRI, OCT 16</div>
+      <div class="month">
+        <div class="m-top">
+          <div><div class="ov">Spent in October</div><div class="hero-amt">₱22,667.75</div></div>
+          <div class="rec"><div class="ov">Received</div><div class="v">₱51,500.00</div></div>
+        </div>
+        <div class="link"><svg class="ic"><use href="#i-card"/></svg>Charged<span class="v">₱279.00</span><svg class="ic chev"><use href="#i-right"/></svg></div>
+        <div class="link"><svg class="ic"><use href="#i-user"/></svg>Owed to you<span class="v">₱10,019.00</span><svg class="ic chev"><use href="#i-right"/></svg></div>
+      </div>
+      <div class="band coral"><svg class="ic"><use href="#i-alert"/></svg>Overdue · 2<span class="tot">₱1,299.00</span></div>
+      <div class="swipe">
+        <div class="reveal"><svg class="ic"><use href="#i-check"/></svg>Pay</div>
+        <div class="row">
+          <div class="tile t-coral"><svg class="ic"><use href="#i-zap"/></svg></div>
+          <div class="r-main"><div class="r-title">Electricity</div><div class="r-meta">Utilities · Savings account</div></div>
+          <div class="r-end"><div class="r-amt">TBD</div><div class="r-cap coral">4 days late</div></div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="tile t-coral"><svg class="ic"><use href="#i-zap"/></svg></div>
+        <div class="r-main"><div class="r-title">Internet</div><div class="r-meta">Utilities · E-wallet</div></div>
+        <div class="r-end"><div class="r-amt">₱1,299.00</div><div class="r-cap coral">2 days late</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -46,8 +46,8 @@ Amounts are in Philippine pesos (₱).
 - Every payment shows an **Undo** right after, in case you tapped the wrong one.
 
 <p align="center">
-  <img src=".github/screenshots/bill.png" width="240" alt="Meralco's bill page: October is 16 days late, August and September are paid" />&nbsp;
-  <img src=".github/screenshots/pay.png" width="240" alt="Pay sheet for Meralco: amount, paid-on date and the account to pay from" />
+  <img src=".github/screenshots/bill.png" width="240" alt="Electricity's bill page: January is 5 days late, October, November and December are paid" />&nbsp;
+  <img src=".github/screenshots/pay.png" width="240" alt="Pay sheet for Electricity: amount, paid-on date and the account to pay from" />
 </p>
 
 ### Home and Recurring
@@ -57,8 +57,8 @@ Amounts are in Philippine pesos (₱).
 - The Recurring tab steps through any month: total bills, paid, charged to cards and still to pay.
 
 <p align="center">
-  <img src=".github/screenshots/home.png" width="240" alt="Home: ₱1,848 left to pay this month, two overdue bills and what's due next" />&nbsp;
-  <img src=".github/screenshots/recurring.png" width="240" alt="Recurring: October's bills split into overdue, unpaid and paid" />
+  <img src=".github/screenshots/home.png" width="240" alt="Home: spent and received this month, what you're owed, two overdue bills and what's due next" />&nbsp;
+  <img src=".github/screenshots/recurring.png" width="240" alt="Recurring: January's bills split into overdue, unpaid and paid" />
 </p>
 
 ### Activity and Stats
@@ -69,7 +69,7 @@ Amounts are in Philippine pesos (₱).
 
 <p align="center">
   <img src=".github/screenshots/activity.png" width="240" alt="Activity: net this month, then every payment, income and loan by day" />&nbsp;
-  <img src=".github/screenshots/stats.png" width="240" alt="Stats: October's spending by category on a donut chart" />
+  <img src=".github/screenshots/stats.png" width="240" alt="Stats: 2026 spending by category on a donut chart" />
 </p>
 
 ### Accounts and cards
@@ -94,8 +94,8 @@ Amounts are in Philippine pesos (₱).
 - Lending isn't spending: loans stay out of your expense and income totals and still count toward your net worth.
 
 <p align="center">
-  <img src=".github/screenshots/accounts.png" width="240" alt="Accounts: net worth, then bank, e-wallet, savings and credit card balances" />&nbsp;
-  <img src=".github/screenshots/loans.png" width="240" alt="Loans: ₱10,019 owed to you across three borrowers" />
+  <img src=".github/screenshots/accounts.png" width="240" alt="Accounts: net worth, then cash, checking, savings, e-wallet and credit card balances" />&nbsp;
+  <img src=".github/screenshots/loans.png" width="240" alt="Loans: ₱20,160 owed to you across four borrowers" />
 </p>
 
 ### Reminders

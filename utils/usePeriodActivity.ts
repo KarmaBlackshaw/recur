@@ -6,10 +6,10 @@ import type { ActivityFeed } from "@/utils/useActivityFeed";
 import type { Period } from "@/types";
 
 export function usePeriodActivity(feed: ActivityFeed, year: number, month: number, period: Period) {
-  const { isCharged, transactions } = useAccounts();
+  const { transactions } = useAccounts();
 
   return useMemo(
-    () => summarizePeriodActivity(feed, transactions, isCharged, ({ effDate }) => isInPeriod(effDate, year, month, period)),
-    [feed, transactions, isCharged, year, month, period]
+    () => summarizePeriodActivity(feed, transactions, ({ effDate }) => isInPeriod(effDate, year, month, period)),
+    [feed, transactions, year, month, period]
   );
 }

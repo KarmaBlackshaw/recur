@@ -571,7 +571,7 @@ await group("rows: interest is gross plus a tax row, and the two add up to the e
 for (const { name, period } of WINDOWS) {
   const isIn = exportWindow(period);
   const rows = rowsIn(period);
-  const summary = summarizePeriodActivity(feed, transactions, () => false, ({ effDate }) => isIn(effDate));
+  const summary = summarizePeriodActivity(feed, transactions, ({ effDate }) => isIn(effDate));
   const transferSum = norm(sum(summary.byFilter.transfers.map(({ amount }) => amount)));
   const statsExpenses = norm(sum(categoryRows(summary.byFilter.all, "expenses").map(({ amount }) => amount)));
   const contract = [
@@ -604,7 +604,7 @@ for (const { name, period } of WINDOWS) {
 await group("reconcile month: hand-computed figures", () => {
   const { period } = WINDOWS[0];
   const isIn = exportWindow(period);
-  const summary = summarizePeriodActivity(feed, transactions, () => false, ({ effDate }) => isIn(effDate));
+  const summary = summarizePeriodActivity(feed, transactions, ({ effDate }) => isIn(effDate));
   assert.equal(norm(summary.paidTotal), 16431);
   assert.equal(norm(summary.chargedTotal), 3500);
   assert.equal(norm(summary.fees), 31);

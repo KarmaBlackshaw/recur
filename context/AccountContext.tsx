@@ -4,9 +4,10 @@ import dayjs from "dayjs";
 import { useAsyncEffect } from "@/utils/useAsyncEffect";
 import { useMemoizedFn } from "@/utils/useMemoizedFn";
 import { round } from "@/utils/round";
+import { accountsNetWorth } from "@/utils/accounts/accountsNetWorth";
 import { saveAccountLogo } from "@/utils/accountLogo/saveAccountLogo";
 import { deleteAccountLogo } from "@/utils/accountLogo/deleteAccountLogo";
-import type { Account, AccountInput, AccountTransaction, CardBill, CardBillOverride, IncomeInput, InterestEstimate, TransferInput } from "@/types";
+import type { Account, AccountInput, AccountTransaction, CardBill, CardBillOverride, IncomeInput, InterestEstimate, NetWorth, TransferInput } from "@/types";
 import {
   getAll as getAllAccounts,
   getById as getAccountById,
@@ -128,7 +129,7 @@ interface AccountContextValue {
     changes: TBalanceChange[],
     isReplaced?: (transaction: AccountTransaction) => boolean
   ) => OverdraftError | undefined;
-  netWorth: { assets: number; owed: number; net: number };
+  netWorth: Omit<NetWorth, "lent">;
   interestEstimate: (account: Account) => InterestEstimate | null;
   addAccount: (input: AccountInput, openingBalance: number) => Promise<Account>;
   updateAccount: (id: string, input: AccountInput) => Promise<void>;
@@ -278,19 +279,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
-  const netWorth = useMemo(() => {
-    let assets = 0;
-    let owed = 0;
-    for (const account of state.accounts) {
-      const balance = balances[account.id] ?? 0;
-      if (account.type === "credit") {
-        owed += balance;
-      } else {
-        assets += balance;
-      }
-    }
-    return { assets: round(assets, 2), owed: round(owed, 2), net: round(assets - owed, 2) };
-  }, [state.accounts, balances]);
+  const netWorth = useMemo(() => accountsNetWorth(state.accounts, balances), [state.accounts, balances]);
 
   const interestEstimate = useMemoizedFn((account: Account) => {
     const balance = getBalance(account.id);

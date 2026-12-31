@@ -4,6 +4,7 @@ import type { DayEntry } from "@/components/DayGroupedExpenseList";
 import type { BillEntry, HomeEntry } from "@/components/HomeExpenseSections";
 import { range } from "@/utils/collections";
 import { hasCycleIn, getDueDateForMonth } from "@/utils/dateHelpers";
+import { isBillOverdue } from "@/utils/accounts/isBillOverdue";
 import { openCardBills } from "@/utils/cardBills";
 import type { BillProgress } from "@/utils/expenses/billProgress";
 import { monthKey } from "@/utils/monthKey";
@@ -65,7 +66,7 @@ export function computeDueBills({
       .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid" && getDueDateForMonth(e.dueDay, y, m) < startOfToday)
       .map((e) => dueEntry(e, y, m));
   });
-  const overdue: HomeEntry[] = [...overdueDues, ...openBills.filter((b) => !b.bill.isPaid && b.effDate < startOfToday)];
+  const overdue: HomeEntry[] = [...overdueDues, ...openBills.filter((b) => isBillOverdue(b.bill, startOfToday))];
 
   const next = dayjs(startOfToday).add(1, "month").startOf("month");
   const unpaidDues = (y: number, m: number) =>

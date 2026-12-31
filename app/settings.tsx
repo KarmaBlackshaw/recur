@@ -8,6 +8,7 @@ import { buildSummaryContent, getUnpaidBillReminders, requestPermissions } from 
 import { expenseTitle } from '@/utils/expenseHelpers';
 import { SchedulableTriggerInputTypes } from 'expo-notifications';
 import { TimePickerSheet, type TimePickerSheetRef } from '@/components/TimePickerSheet';
+import { SpreadsheetExportSheet, type SpreadsheetExportSheetRef } from "@/components/settings/SpreadsheetExportSheet";
 import { exportBackup, formatImportSummary, importBackup } from "@/utils/backup";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect } from "expo-router";
@@ -76,6 +77,7 @@ export default function SettingsScreen() {
   // Undefined until read, so the caption doesn't flash "Never backed up".
   const [lastBackupAt, setLastBackupAt] = useState<string | null>();
   const timeSheetRef = useRef<TimePickerSheetRef>(null);
+  const spreadsheetSheetRef = useRef<SpreadsheetExportSheetRef>(null);
   const isPermissionBannerShown = permissionStatus === 'denied' && (isNotificationsOn || wasRefused);
   const reminderTimeLabel = formatReminderTime(reminderTime);
   const lastBackupText = lastBackupAt === undefined ? null : lastBackupCaption(lastBackupAt);
@@ -350,6 +352,27 @@ export default function SettingsScreen() {
               <Feather name="chevron-right" size={16} color="rgba(255,255,255,0.25)" />
             )}
           </TouchableOpacity>
+          <View className="h-px bg-white/[0.07]" />
+          <TouchableOpacity
+            className="flex-row items-center px-5 py-4"
+            onPress={() => spreadsheetSheetRef.current?.present()}
+            testID="settings-export-spreadsheet"
+          >
+            <View
+              className="w-8 h-8 rounded-lg items-center justify-center mr-3 bg-primary"
+            >
+              <Feather name="file-text" size={15} color="#FFFFFF" />
+            </View>
+            <View className="flex-1">
+              <AppText variant="body-medium" className="text-white text-sm">
+                Export spreadsheet
+              </AppText>
+              <AppText variant="caption" className="mt-0.5">
+                A CSV of a month, a year or all time
+              </AppText>
+            </View>
+            <Feather name="chevron-right" size={16} color="rgba(255,255,255,0.25)" />
+          </TouchableOpacity>
         </View>
 
         <AppLockSettings />
@@ -612,6 +635,7 @@ export default function SettingsScreen() {
         value={reminderTime}
         onChange={handleTimeChange}
       />
+      <SpreadsheetExportSheet ref={spreadsheetSheetRef} />
     </SafeAreaView>
   );
 }

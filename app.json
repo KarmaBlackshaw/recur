@@ -48,6 +48,13 @@
           }
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false,
+          "cameraPermission": false
+        }
+      ],
       "expo-splash-screen",
       "expo-status-bar",
       [

@@ -3,7 +3,7 @@ import type { CardBill, Expense, Status } from "@/types";
 import type { DayEntry } from "@/components/DayGroupedExpenseList";
 import type { BillEntry, HomeEntry } from "@/components/HomeExpenseSections";
 import { range } from "@/utils/collections";
-import { isOverdueOn, hasCycleIn, getDueDateForMonth } from "@/utils/dateHelpers";
+import { hasCycleIn, getDueDateForMonth } from "@/utils/dateHelpers";
 import { openCardBills } from "@/utils/cardBills";
 import type { BillProgress } from "@/utils/expenses/billProgress";
 import { monthKey } from "@/utils/monthKey";
@@ -32,8 +32,9 @@ export function computeDueBills({
   getCardBills: (year: number, month: number) => CardBill[];
   today: Date;
 }): DueBills {
-  const year = today.getFullYear();
-  const month = today.getMonth();
+  const startOfToday = dayjs(today).startOf("day").toDate();
+  const year = startOfToday.getFullYear();
+  const month = startOfToday.getMonth();
 
   // Keyed per cycle: near month end the same expense can be due in both Upcoming months.
   // Every due row can be paid in place (the bill sheet and the Pay swipe).
@@ -48,7 +49,7 @@ export function computeDueBills({
   });
 
   // Next month too: a new card's first bill is due next month.
-  const openBills = openCardBills(getCardBills, today, OVERDUE_LOOKBACK_MONTHS).map((b): BillEntry => ({
+  const openBills = openCardBills(getCardBills, startOfToday, OVERDUE_LOOKBACK_MONTHS).map((b): BillEntry => ({
     kind: "cardBill",
     key: `bill-${b.account.id}-${b.year}-${b.month}`,
     bill: b,
@@ -58,22 +59,22 @@ export function computeDueBills({
 
   // A missed due stays here after its month ends, and so does a card bill until it's paid.
   const overdueDues = range(OVERDUE_LOOKBACK_MONTHS + 1).flatMap((monthsBack) => {
-    const at = dayjs(today).subtract(monthsBack, "month");
+    const at = dayjs(startOfToday).subtract(monthsBack, "month");
     const [y, m] = [at.year(), at.month()];
     return expenses
-      .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid" && isOverdueOn(e.dueDay, y, m))
+      .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid" && getDueDateForMonth(e.dueDay, y, m) < startOfToday)
       .map((e) => dueEntry(e, y, m));
   });
-  const overdue: HomeEntry[] = [...overdueDues, ...openBills.filter((b) => !b.bill.isPaid && b.effDate < today)];
+  const overdue: HomeEntry[] = [...overdueDues, ...openBills.filter((b) => !b.bill.isPaid && b.effDate < startOfToday)];
 
-  const next = dayjs(today).add(1, "month").startOf("month");
+  const next = dayjs(startOfToday).add(1, "month").startOf("month");
   const unpaidDues = (y: number, m: number) =>
     expenses
       .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid")
       .map((e) => dueEntry(e, y, m));
   const upcoming: HomeEntry[] = [
-    ...unpaidDues(year, month).filter((d) => d.effDate >= today),
-    ...openBills.filter((b) => b.effDate >= today && dayjs(b.effDate).isSame(today, "month")),
+    ...unpaidDues(year, month).filter((d) => d.effDate >= startOfToday),
+    ...openBills.filter((b) => b.effDate >= startOfToday && dayjs(b.effDate).isSame(startOfToday, "month")),
     ...unpaidDues(next.year(), next.month()),
     ...openBills.filter((b) => dayjs(b.effDate).isSame(next, "month")),
   ];

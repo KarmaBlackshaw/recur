@@ -16,19 +16,24 @@ export function useRevertLoan() {
       return;
     }
     const isPayment = txn.kind === "loan_in";
-    const message = isPayment
-      ? revertPaymentMessage({
-          payment: txn,
-          excess: loans.excessOf(txn.id),
-          borrower: loan.borrower,
-          accountNameOf: nameOf,
-        })
-      : revertLoanMessage({
-          loan,
-          paymentCount: loans.paymentsOf(loan.id).length,
-          incomeCount: loans.incomeOf(loan.id).length,
-          accountNameOf: nameOf,
-        });
+    let message: string;
+    if (isPayment) {
+      const plan = loans.paymentRemovalPlan(txn.id);
+      message = revertPaymentMessage({
+        payment: txn,
+        excess: plan.excess,
+        others: plan.others,
+        borrower: loan.borrower,
+        accountNameOf: nameOf,
+      });
+    } else {
+      message = revertLoanMessage({
+        loan,
+        paymentCount: loans.paymentsOf(loan.id).length,
+        incomeCount: loans.incomeOf(loan.id).length,
+        accountNameOf: nameOf,
+      });
+    }
 
     const revert = async () => {
       try {

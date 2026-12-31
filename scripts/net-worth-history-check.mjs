@@ -334,6 +334,7 @@ const pick = ({ assets, lent, owed, net }) => ({ assets, lent, owed, net });
 // ---------- benchmark ----------
 {
   const MAX_MEDIAN_MS = 500;
+  const MAX_STRESS_MEDIAN_MS = 10_000;
   const RUNS = 5;
   const median = (values) => [...values].sort((x, y) => x - y)[Math.floor(values.length / 2)];
   const time = (fn) => {
@@ -363,6 +364,8 @@ const pick = ({ assets, lent, owed, net }) => ({ assets, lent, owed, net });
   console.log(
     `stress netWorthHistory median ${stress.median.toFixed(1)} ms; per-month-end replay ${stress.replay.toFixed(1)} ms (${stress.rows} rows, ${stress.points} month-ends + today)`
   );
+  // Loose ceiling: catches a genuine O(N²) regression, tolerates slow or loaded CI machines.
+  check(`B2 10-year, ${stress.rows}-row stress median under ${MAX_STRESS_MEDIAN_MS} ms`, stress.median < MAX_STRESS_MEDIAN_MS, true);
 }
 
 console.log(`\nnet-worth-history-check: ${passed} passed, ${failures.length} failed`);

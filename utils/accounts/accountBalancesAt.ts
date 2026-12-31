@@ -108,7 +108,7 @@ export function accountBalancesAt(a: {
     rowsByAccount.get(row.accountId)?.push({ row, ms: dayjs(row.createdAt).valueOf() });
   }
 
-  const result = checkpoints.map(() => ({}) as Record<string, number>);
+  const result: Record<string, number>[] = checkpoints.map(() => ({}));
   for (const account of accounts) {
     const rows = rowsByAccount.get(account.id) ?? [];
     const balances = isBillCard(account)

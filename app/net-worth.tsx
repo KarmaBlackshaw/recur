@@ -49,7 +49,7 @@ export default function NetWorthScreen(): React.JSX.Element {
   );
   const { points, isLoading } = useNetWorthHistory();
 
-  if (isLoading || points.length === 0) {
+  if (isLoading) {
     return (
       <SafeAreaView className="flex-1 bg-background">
         <NetWorthHeader isAmountHidden={isAmountHidden} onToggleAmountHidden={toggleAmountHidden} />

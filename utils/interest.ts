@@ -1,10 +1,9 @@
 import dayjs from "dayjs";
+import { round } from "@/utils/round";
 import type { InterestPeriod } from "@/types";
 
 const FORMAT = "YYYY-MM-DD";
 export const PERIODS_PER_YEAR: Record<InterestPeriod, number> = { daily: 365, monthly: 12, yearly: 1 };
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export function periodEnds(from: string, today: string, period: InterestPeriod): string[] {
   const ends: string[] = [];
@@ -50,14 +49,14 @@ export function accrueInterest(a: {
     gross += g;
     net += g * (1 - a.taxRate / 100);
   }
-  const roundedGross = round2(gross);
+  const roundedGross = round(gross, 2);
   return {
     gross: roundedGross,
-    tax: round2(roundedGross - round2(net)),
+    tax: round(roundedGross - round(net, 2), 2),
     through: ends[ends.length - 1],
   };
 }
 
 export function netInterestPerPeriod(balance: number, rate: number, taxRate: number, period: InterestPeriod): number {
-  return ((Math.max(balance, 0) * rate) / 100 / PERIODS_PER_YEAR[period]) * (1 - taxRate / 100);
+  return round(((Math.max(balance, 0) * rate) / 100 / PERIODS_PER_YEAR[period]) * (1 - taxRate / 100), 2);
 }

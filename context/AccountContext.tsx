@@ -310,19 +310,10 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
 
   const addAccount = useMemoizedFn(async (input: AccountInput, openingBalance: number) => {
     const logoUri = input.logoUri ? await saveAccountLogo(input.logoUri) : null;
-    const account = await insertAccount({ ...input, logoUri });
+    const { account, openingTransaction } = await insertAccount({ ...input, logoUri }, round(openingBalance, 2));
     dispatch({ type: "ADD_ACCOUNT", payload: account });
-    const amount = round(openingBalance, 2);
-    if (amount !== 0) {
-      const txn = await insertTransaction({
-        ...emptyTxnFields(),
-        accountId: account.id,
-        kind: "adjust",
-        amount,
-        note: "Opening balance",
-        createdAt: account.createdAt,
-      });
-      dispatch({ type: "ADD_TRANSACTIONS", payload: [txn] });
+    if (openingTransaction) {
+      dispatch({ type: "ADD_TRANSACTIONS", payload: [openingTransaction] });
     }
     return account;
   });
@@ -363,6 +354,9 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const nameOf = useCallback((id: string) => nameById.get(id) ?? DELETED_ACCOUNT, [nameById]);
 
   const deleteAccount = useMemoizedFn(async (id: string) => {
+    if (id === CASH_ACCOUNT_ID) {
+      throw new Error("Cash can't be deleted");
+    }
     const logoUri = state.accounts.find((a) => a.id === id)?.logoUri;
     await removeAccount(id);
     if (logoUri) {

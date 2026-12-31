@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, TouchableOpacity, type AccessibilityActionEvent } from "react-native";
+import { View, Text, TouchableOpacity, Platform, type AccessibilityActionEvent } from "react-native";
 import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import Animated, { FadeInDown, useReducedMotion } from "react-native-reanimated";
@@ -143,11 +143,15 @@ export function AccountCard({
         className={`grow rounded-3xl overflow-hidden justify-between ${isCompact ? "p-3" : "min-h-[164px] p-4"} ${borderClass}`}
         style={{ backgroundColor: account.color ?? DEFAULT_CARD_COLOR }}
       >
-        {/* NativeWind has no gradient classes on native, so the sheen is an RN background image. */}
+        {/* Web uses NativeWind's `web:` gradient classes; native uses `experimental_backgroundImage`. */}
         <View
           pointerEvents="none"
-          className="absolute inset-0"
-          style={{ experimental_backgroundImage: "linear-gradient(rgba(255,255,255,0.14), rgba(0,0,0,0.3))" }}
+          className="absolute inset-0 web:bg-gradient-to-b web:from-white/[0.14] web:to-black/30"
+          style={
+            Platform.OS === "web"
+              ? undefined
+              : { experimental_backgroundImage: "linear-gradient(rgba(255,255,255,0.14), rgba(0,0,0,0.3))" }
+          }
         />
 
         <View>

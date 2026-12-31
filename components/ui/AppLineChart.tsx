@@ -27,6 +27,7 @@ interface AppLineChartProps {
   lineColor: string;
   aboveColor: string;
   belowColor: string;
+  baseline?: number;
   ticks?: (string | undefined)[];
   endLabel?: string;
   selectedIndex?: number;
@@ -65,6 +66,7 @@ export function AppLineChart({
   lineColor,
   aboveColor,
   belowColor,
+  baseline = 0,
   ticks,
   endLabel,
   selectedIndex,
@@ -78,13 +80,14 @@ export function AppLineChart({
     width,
     height,
     inset: INSET,
+    baseline,
   });
   const touch = useRef({ startX: 0, startPageX: 0, isDragging: false });
   const totalHeight = TOP_GUTTER + height + TICK_ROW;
   const lastIndex = values.length - 1;
   const last = points[lastIndex];
   const selected = selectedIndex == null ? undefined : points[selectedIndex];
-  const toneOf = (value: number) => (value > 0 ? aboveColor : value < 0 ? belowColor : lineColor);
+  const toneOf = (value: number) => (value > baseline ? aboveColor : value < baseline ? belowColor : lineColor);
   const label = endLabel && last ? placeEndLabel(endLabel, points, width, height) : undefined;
 
   function indexAt(x: number): number {

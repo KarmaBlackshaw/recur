@@ -29,6 +29,7 @@ module.exports = {
         "oswald-bold": ["Oswald_Bold"],
         quicksand: ["Quicksand_400Regular"],
         "quicksand-medium": ["Quicksand_500Medium"],
+        "quicksand-semibold": ["Quicksand_600SemiBold"],
         "quicksand-bold": ["Quicksand_700Bold"],
       },
     },

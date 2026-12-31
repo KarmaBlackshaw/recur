@@ -19,12 +19,17 @@ import { TransferTemplateProvider } from "@/context/TransferTemplateContext";
 import { SnackbarProvider } from "@/context/SnackbarContext";
 import { PayFlowProvider } from "@/context/PayFlowContext";
 import { AppLockProvider, useAppLockState } from "@/context/AppLockContext";
+import { useWarmLinkGate } from "@/context/warmLinkGate";
+import { DatabaseErrorScreen } from "@/components/DatabaseErrorScreen";
 import { NotificationRouter } from "@/components/NotificationRouter";
 import { AppLockScreen } from "@/components/AppLockScreen";
 import { UpcomingBillsWidgetSync } from "@/components/UpcomingBillsWidgetSync";
 import { colors } from "@/constants/theme";
 import { registerNotificationCategories } from "@/utils/notifications";
 import { skipRepeatPush } from "@/utils/navigation/skipRepeatPush";
+import { useAppStart } from "@/utils/startup/useAppStart";
+import { startupScreen } from "@/utils/startup/startupScreen";
+import type { TAppLockPrefs } from "@/types";
 import "@/global.css";
 
 SplashScreen.preventAutoHideAsync();
@@ -52,16 +57,16 @@ export default function RootLayout() {
     Quicksand_700Bold,
   });
 
-  const appLock = useAppLockState();
+  const { state, retry } = useAppStart();
   const isFontReady = fontsLoaded || fontError != null;
-  // The splash stays until App lock is read, so a locked app never shows for a frame.
-  const isReady = isFontReady && appLock.isReady;
+  const screen = startupScreen(state, isFontReady);
+  const isSplashDone = screen.kind !== "splash";
 
   useEffect(() => {
-    if (isReady) {
+    if (isSplashDone) {
       SplashScreen.hideAsync();
     }
-  }, [isReady]);
+  }, [isSplashDone]);
 
   // Permission is asked after the first recurring bill is saved (utils/reminderPermission.ts), not at launch.
   useMount(async () => {
@@ -72,47 +77,60 @@ export default function RootLayout() {
     }
   });
 
-  if (!isReady) {
+  if (screen.kind === "splash") {
     return null;
   }
-  const isHidden = appLock.status !== "unlocked";
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <AppLockProvider value={appLock}>
-          <View
-            className="flex-1"
-            importantForAccessibility={isHidden ? "no-hide-descendants" : "auto"}
-            accessibilityElementsHidden={isHidden}
-          >
-            <AccountProvider>
-              <LoanProvider>
-                <TransferTemplateProvider>
-                  <ExpenseProvider>
-                    <SnackbarProvider>
-                      <BottomSheetModalProvider>
-                        <PayFlowProvider>
-                          <Stack
-                            UNSTABLE_router={skipRepeatPush}
-                            screenOptions={{
-                              headerShown: false,
-                              contentStyle: { backgroundColor: colors.background },
-                            }}
-                          />
-                          <NotificationRouter />
-                          <UpcomingBillsWidgetSync />
-                        </PayFlowProvider>
-                      </BottomSheetModalProvider>
-                    </SnackbarProvider>
-                  </ExpenseProvider>
-                </TransferTemplateProvider>
-              </LoanProvider>
-            </AccountProvider>
-          </View>
-          <AppLockScreen />
-        </AppLockProvider>
+        {screen.kind === "failed" ? (
+          <DatabaseErrorScreen isRetrying={screen.isRetrying} onRetry={retry} />
+        ) : (
+          <StartedApp lockPrefs={screen.lockPrefs} />
+        )}
       </SafeAreaProvider>
     </GestureHandlerRootView>
+  );
+}
+
+function StartedApp({ lockPrefs }: { lockPrefs: TAppLockPrefs }) {
+  useWarmLinkGate();
+  const appLock = useAppLockState(lockPrefs);
+  const isHidden = appLock.status !== "unlocked";
+
+  return (
+    <AppLockProvider value={appLock}>
+      <View
+        className="flex-1"
+        importantForAccessibility={isHidden ? "no-hide-descendants" : "auto"}
+        accessibilityElementsHidden={isHidden}
+      >
+        <AccountProvider>
+          <LoanProvider>
+            <TransferTemplateProvider>
+              <ExpenseProvider>
+                <SnackbarProvider>
+                  <BottomSheetModalProvider>
+                    <PayFlowProvider>
+                      <Stack
+                        UNSTABLE_router={skipRepeatPush}
+                        screenOptions={{
+                          headerShown: false,
+                          contentStyle: { backgroundColor: colors.background },
+                        }}
+                      />
+                      <NotificationRouter />
+                      <UpcomingBillsWidgetSync />
+                    </PayFlowProvider>
+                  </BottomSheetModalProvider>
+                </SnackbarProvider>
+              </ExpenseProvider>
+            </TransferTemplateProvider>
+          </LoanProvider>
+        </AccountProvider>
+      </View>
+      <AppLockScreen />
+    </AppLockProvider>
   );
 }

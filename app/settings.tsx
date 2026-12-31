@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useRef } from "react";
 import { useMount } from "@/utils/useMount";
-import { View, TouchableOpacity, Alert, AppState, Linking, Switch, ScrollView } from "react-native";
+import { View, TouchableOpacity, Alert, AppState, Linking, ScrollView } from "react-native";
 import * as Notifications from 'expo-notifications';
 import dayjs from "dayjs";
 import { getPreference, setPreference } from '@/db/preferences';
@@ -29,7 +29,7 @@ import {
   PREF_NOTIFICATIONS_PERMISSION_ASKED,
   PREF_REMINDER_TIME,
 } from "@/constants/preferences";
-import { colors } from "@/constants/theme";
+import { AppSwitch } from "@/components/ui/AppSwitch";
 import { PRIVACY_POLICY_URL } from "@/constants/privacyPolicy";
 
 const version = Constants.expoConfig?.version ?? "—";
@@ -423,12 +423,11 @@ export default function SettingsScreen() {
             <AppText variant="body-medium" className="flex-1 text-white text-sm">
               Notifications
             </AppText>
-            <Switch
+            <AppSwitch
               value={isNotificationsOn}
               onValueChange={handleToggleNotifications}
-              trackColor={{ false: 'rgba(255,255,255,0.15)', true: colors.primary }}
-              thumbColor="#FFFFFF"
               accessibilityLabel="Notifications"
+              testID="settings-notifications-switch"
             />
           </View>
           <View className="h-px bg-white/[0.07]" />

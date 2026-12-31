@@ -134,7 +134,7 @@ From the same page's FAQ: "If the user chooses to upload their data directly to 
 
 - Does your app collect or share any of the required user data types? **No.**
 - Data collected: none. Data shared: none.
-- Privacy policy link: the hosted URL of `store/google-play/privacy-policy.md` (pending hosting, see §11).
+- Privacy policy link: `https://karmablackshaw.github.io/recur/privacy-policy/` (served by GitHub Pages through `.github/workflows/privacy-policy-pages.yml` once Pages is enabled, §12 step 10).
 - Not needed while the app is only on the internal track. Fill it before the closed test.
 
 ### Evidence
@@ -185,7 +185,7 @@ The questionnaire's own questions are not on any official page that loaded: the 
 | Users can talk to or share content with other users | No | No network code (h02 Conclusion); no chat or feed |
 | Shares the user's location | No | No location code; see §10 for the permission list |
 | Digital purchases or in-app purchases | No | No billing library in `package.json` |
-| Unrestricted web access | No | The only `Linking` use opens system settings (h02 Conclusion) |
+| Unrestricted web access | No | `Linking` only opens system settings and the fixed privacy policy URL (`app/settings.tsx`, `constants/privacyPolicy.ts`). The app never opens arbitrary URLs or embeds a browser. |
 
 Expected outcome: the lowest rating in each region. If the Summary shows anything higher, re-read the answer that raised it before submitting.
 
@@ -407,12 +407,12 @@ https://support.google.com/googleplay/android-developer/answer/9859455, "Privacy
 - **Free or paid:** Free. There is no billing library in `package.json`.
 - **Category:** Finance (recommended, D15). Alternative below.
 - **Contact email:** `[CONTACT_EMAIL]`. The owner fills the real address in Console and in the privacy policy.
-- **Privacy policy URL:** pending. Host `store/google-play/privacy-policy.md` as it is, as a public web page, then paste the URL here (D14). `store/google-play/privacy-policy-evidence.md` is the internal trace behind each claim in the policy and is never published.
-- **In-app privacy policy link:** not built yet. Google requires one inside the app. It needs the hosted URL first, then an app change (Settings row). Required before the closed test (D14, §12 step 11).
+- **Privacy policy URL:** `https://karmablackshaw.github.io/recur/privacy-policy/`. It goes live once §12 step 10 is done (D14). `store/google-play/privacy-policy-evidence.md` is the internal trace behind each claim in the policy and is never published.
+- **In-app privacy policy link:** built. Settings → About → Privacy policy opens that URL in the phone's browser (`app/settings.tsx`). It ships in the next build (D14, §12 step 11).
 
 ### Evidence
 
-- No link to a privacy policy exists in `app/` or `components/` today (no `Linking.openURL` call; h02 Conclusion: the only `Linking` use opens system settings).
+- Settings → About → Privacy policy opens the fixed policy URL with `Linking.openURL` and nothing else (`app/settings.tsx`, `constants/privacyPolicy.ts`). It is the only `Linking.openURL` call in `app/` and `components/`; the other `Linking` use opens system settings.
 - The listing describes bills, accounts, credit cards and loans: `store/google-play/listing/full-description.txt`.
 
 ### Ambiguity and the owner's choice
@@ -463,8 +463,8 @@ The owner's manual steps. Nothing here has been run by this branch. Every source
 
 **Before the closed test**
 
-10. **Host the privacy policy.** Replace `[CONTACT_EMAIL]` and `[EFFECTIVE_DATE]` in `store/google-play/privacy-policy.md`, publish that file as it is as a public HTTPS page, and paste the URL in App content > Privacy policy (§11). Do not publish `store/google-play/privacy-policy-evidence.md`. It is the internal trace from each policy claim to the code and is never published.
-11. **Add the in-app privacy policy link.** This is an app change (a Settings row that opens the hosted URL, or the policy text bundled in the app) and so needs a new build through steps 5 and 9 (D24). Google requires the link "within your app" (§11). It is required before the closed test. The internal upload in step 6 can go ahead without it.
+10. **Publish the privacy policy.** In the GitHub repo, Settings → Pages: set Source to "GitHub Actions". Settings → Secrets and variables → Actions: add the secret `PRIVACY_CONTACT_EMAIL` and the variable `PRIVACY_EFFECTIVE_DATE` (for example 2027-01-15). Run the "Privacy policy pages" workflow (Actions → Run workflow), or push a policy change to `staging`. Open https://karmablackshaw.github.io/recur/privacy-policy/ and check the email and date show. Paste that URL in App content > Privacy policy (§11). The placeholders `[CONTACT_EMAIL]` and `[EFFECTIVE_DATE]` stay in git. `scripts/build-privacy-policy-page.mjs` fills them at build time and the workflow (`.github/workflows/privacy-policy-pages.yml`) publishes only the policy page, never `store/google-play/privacy-policy-evidence.md` (D14).
+11. **Check the in-app privacy policy link.** It is already built: Settings → About → Privacy policy (`app/settings.tsx`). It ships with the next build through steps 5 and 9 (D24). Google requires the link "within your app" (§11), so check it opens the URL from step 10 before the closed test. The internal upload in step 6 can go ahead without it.
 12. **Run the closed test.** First finish app setup: the store listing (`store/google-play/listing/`), the graphics in `store/google-play/`, and every App content form in §2 to §11. Then start a closed test on the build from step 11 and keep at least 12 testers opted in for 14 days in a row (§1).
 13. **Apply for production** on the Dashboard and answer the questions about the closed test.
 

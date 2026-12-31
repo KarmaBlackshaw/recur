@@ -9,9 +9,15 @@ export async function getAll(): Promise<CardBillOverride[]> {
   );
 }
 
-export async function setAmount(accountId: string, year: number, month: number, amount: number): Promise<void> {
-  const db = await getDB();
-  await db.runAsync(
+export async function setAmount(
+  accountId: string,
+  year: number,
+  month: number,
+  amount: number,
+  db?: SQLiteDatabase
+): Promise<void> {
+  const conn = db ?? (await getDB());
+  await conn.runAsync(
     "INSERT OR REPLACE INTO card_bills (account_id, year, month, amount) VALUES (?, ?, ?, ?)",
     [accountId, year, month, amount]
   );

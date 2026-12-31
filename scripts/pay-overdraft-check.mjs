@@ -56,6 +56,31 @@ assert.deepEqual(payBalanceChanges(fresh("bpi", "300.00")).changes, [{ accountId
 assert.notEqual(payBalanceChanges(fresh("", "10")), undefined);
 assert.equal(over(fresh("", "10")), undefined, "an unknown account is not an error");
 
+const withFee = (input, fee) => ({ ...input, fee });
+const overWith = (input, ledger) => {
+  const result = payBalanceChanges(input);
+  return result && findOverdraft({ accounts, transactions: ledger, changes: result.changes, isReplaced: result.isReplaced });
+};
+
+assert.equal(over(withFee(edit("bpi", "300"), "200")), undefined, "amount + fee = the 500 balance");
+assert.deepEqual(over(withFee(edit("bpi", "300"), "200.01")), { account: accounts[0], shortfall: 0.01 }, "the fee counts");
+assert.equal(over(withFee(edit("bpi", "300"), "")), undefined, "an empty fee is 0");
+assert.deepEqual(over(withFee(edit("bpi", "500.01"), "")), { account: accounts[0], shortfall: 0.01 });
+assert.equal(over(withFee(edit("bpi", "500"), "abc")), undefined, "a non-numeric fee is 0");
+assert.deepEqual(over(withFee(edit("bpi", "500.01"), "abc")), { account: accounts[0], shortfall: 0.01 });
+assert.equal(over(withFee(fresh("cash", "50"), "50.30")), undefined, "cash 100.30 covers 50 + 50.30");
+assert.deepEqual(over(withFee(fresh("cash", "50"), "50.31")), { account: accounts[1], shortfall: 0.01 });
+assert.equal(
+  overWith(withFee(edit("bpi", "300"), "200.01"), [...transactions, txn("t2", "bpi", 0.01)]),
+  undefined,
+  "a later top-up clears the overdraft"
+);
+assert.equal(payBalanceChanges(withFee(edit("bpi", "300"), "200")).changes[0].amount, -500, "debit is amount + fee");
+assert.equal(payBalanceChanges({ accountId: "bpi", amount: "50abc", paymentId: undefined }).changes[0].amount, -50);
+for (const amount of ["", "0", "-5", "abc"]) {
+  assert.equal(payBalanceChanges(withFee(fresh("bpi", amount), "10")), undefined, `"${amount}" with a fee writes nothing`);
+}
+
 const resolve = (requestedId, paymentIds, isPaid) => resolvePayPaymentId({ requestedId, paymentIds, isPaid });
 assert.equal(resolve("p2", ["p1", "p2"], false), "p2");
 assert.equal(resolve("p1", ["p1", "p2"], true), "p1");

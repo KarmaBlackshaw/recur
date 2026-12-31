@@ -6,7 +6,7 @@ import { useMemoizedFn } from "@/utils/useMemoizedFn";
 import { round } from "@/utils/round";
 import { saveAccountLogo } from "@/utils/accountLogo/saveAccountLogo";
 import { deleteAccountLogo } from "@/utils/accountLogo/deleteAccountLogo";
-import type { Account, AccountInput, AccountTransaction, CardBill, CardBillOverride, IncomeInput, InterestEstimate, TransferInput } from "@/types";
+import type { Account, AccountInput, AccountTransaction, CardBill, CardBillOverride, IncomeInput, InterestEstimate, TCardBillPayment, TransferInput } from "@/types";
 import {
   getAll as getAllAccounts,
   getById as getAccountById,
@@ -22,6 +22,7 @@ import {
   insert as insertTransaction,
   insertMany as insertTransactions,
   remove as removeTransactions,
+  insertCardBillPayment,
   insertReversals,
   removeTransfer,
   replaceTransfer,
@@ -61,6 +62,7 @@ interface State {
 type Action =
   | { type: "LOAD"; payload: { accounts: Account[]; ledger: AccountTransaction[]; billOverrides: CardBillOverride[] } }
   | { type: "SET_BILL_OVERRIDES"; payload: CardBillOverride[] }
+  | { type: "UPSERT_BILL_OVERRIDE"; payload: CardBillOverride }
   | { type: "SET_ACCOUNTS"; payload: Account[] }
   | { type: "ADD_ACCOUNT"; payload: Account }
   | { type: "ADD_TRANSACTIONS"; payload: AccountTransaction[] }
@@ -72,6 +74,16 @@ function reducer(state: State, action: Action): State {
       return { ...action.payload, isLoading: false };
     case "SET_BILL_OVERRIDES":
       return { ...state, billOverrides: action.payload };
+    case "UPSERT_BILL_OVERRIDE": {
+      const { accountId, year, month } = action.payload;
+      const isSameBill = (o: CardBillOverride) => o.accountId === accountId && o.year === year && o.month === month;
+      return {
+        ...state,
+        billOverrides: state.billOverrides.some(isSameBill)
+          ? state.billOverrides.map((o) => (isSameBill(o) ? action.payload : o))
+          : [...state.billOverrides, action.payload],
+      };
+    }
     case "SET_ACCOUNTS":
       return { ...state, accounts: action.payload };
     case "ADD_ACCOUNT":
@@ -152,6 +164,7 @@ interface AccountContextValue {
   isTxnCharged: (txn: AccountTransaction) => boolean;
   getCardBills: (year: number, month: number) => CardBill[];
   setBillAmount: (accountId: string, year: number, month: number, amount: number | null) => Promise<void>;
+  payCardBill: (input: TCardBillPayment) => Promise<void>;
   isCharged: (expenseId: string, cycleYear: number | null, cycleMonth: number | null) => boolean;
   isCardAccount: (accountId: string | null | undefined) => boolean;
   isCardCharge: (
@@ -686,6 +699,35 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     dispatch({ type: "SET_BILL_OVERRIDES", payload: billOverrides });
   });
 
+  const payCardBill = useMemoizedFn(async (input: TCardBillPayment) => {
+    const transferId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const rows = buildTransferRows(input, transferId);
+    const card = state.accounts.find((a) => a.id === input.toId);
+    if (!card || !isBillCard(card) || card.archivedAt) {
+      throw new Error("Bill payments need an active card with a statement and due day");
+    }
+    if (!Number.isFinite(input.amount) || input.amount <= 0) {
+      throw new Error("Payment amount must be greater than zero");
+    }
+    const { statementAmount } = input;
+    if (statementAmount != null && (!Number.isFinite(statementAmount) || statementAmount < 0)) {
+      throw new Error("Statement amount must be zero or more");
+    }
+    const error = overdraftError(rows);
+    if (error) {
+      throw error;
+    }
+    const override: CardBillOverride | null =
+      statementAmount == null
+        ? null
+        : { accountId: input.toId, year: input.bill.year, month: input.bill.month, amount: round(statementAmount, 2) };
+    const txns = await insertCardBillPayment(rows, override);
+    dispatch({ type: "ADD_TRANSACTIONS", payload: txns });
+    if (override) {
+      dispatch({ type: "UPSERT_BILL_OVERRIDE", payload: override });
+    }
+  });
+
   const getCardBills = useCallback(
     (year: number, month: number): CardBill[] =>
       cardBillsFor({
@@ -780,6 +822,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
       isTxnCharged,
       getCardBills,
       setBillAmount,
+      payCardBill,
       isCharged,
       isCardAccount,
       isCardCharge,

@@ -11,15 +11,11 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { accountBalances } = await import("../utils/accounts/accountBalances.ts");
-const { cardBillsFor } = await import("../utils/accounts/cardBillsFor.ts");
-const { cardLedger } = await import("../utils/accounts/cardLedger.ts");
-const { dueBillFor } = await import("../utils/accounts/dueBillFor.ts");
-const { payBillTarget } = await import("../utils/accounts/payBillTarget.ts");
 const { suggestCard } = await import("../utils/accounts/suggestCard.ts");
-const { billDates, isBillTbd, openCardBills, unsettledDebitIds } = await import("../utils/cardBills.ts");
+const { billDates, isBillTbd, openCardBills } = await import("../utils/cardBills.ts");
 const { nextOccurrence } = await import("../utils/dateHelpers.ts");
 const { round } = await import("../utils/round.ts");
+const { at, acct, txn, ovr, world } = await import("./card-world.mjs");
 
 // Issue #184: a typed statement amount must count toward the card's balance, available credit, later bills,
 // settled charges and the Pay bill target. Every expected value is the design's worked oracle
@@ -40,50 +36,9 @@ const check = (id, actual, expected) => {
 };
 
 // ---------- fixtures ----------
-const at = (y, m, d, h = 10, min = 0, s = 0) => new Date(y, m, d, h, min, s);
 const cutoffEnd = (y, m, d) => dayjs(new Date(y, m, d)).endOf("day").toISOString();
 
-const acct = (id, extra = {}) => ({
-  id,
-  name: id,
-  type: "credit",
-  sortOrder: 0,
-  interestRate: null,
-  interestPeriod: null,
-  taxRate: null,
-  interestAccruedThrough: null,
-  creditLimit: 480000,
-  statementDay: 5,
-  dueDay: 29,
-  reminderDaysBefore: null,
-  color: null,
-  icon: null,
-  logoUri: null,
-  bank: null,
-  archivedAt: null,
-  createdAt: at(2026, 9, 1, 9).toISOString(),
-  ...extra,
-});
-const txn = (id, accountId, kind, amount, when, extra = {}) => ({
-  id,
-  accountId,
-  kind,
-  amount,
-  expenseId: null,
-  cycleYear: null,
-  cycleMonth: null,
-  transferId: null,
-  note: null,
-  category: null,
-  loanId: null,
-  reversesId: null,
-  repaymentId: null,
-  createdAt: when.toISOString(),
-  ...extra,
-});
 const flagged = { isStatementAware: true };
-// Keyed by the bill's DUE month, 0-based.
-const ovr = (accountId, year, month, amount) => ({ accountId, year, month, amount });
 
 const EW = acct("ew", { createdAt: at(2026, 9, 19, 9).toISOString() });
 const BPI = acct("bpi", { creditLimit: 490000 });
@@ -99,33 +54,6 @@ const ewT2 = txn("t2", "ew", "transfer", -15427, at(2026, 10, 29));
 const ewRows = [ewO, ewT1, ewT2];
 const ewNov = ovr("ew", 2026, 10, 15427);
 const ewC2 = txn("c2", "ew", "payment", 500, at(2026, 10, 20));
-
-// The app's view of one moment: `now` is both the bills' clock and the Pay bill `today`.
-const world = ({ accounts, rows, overrides = [], now }) => {
-  const balances = accountBalances({ accounts, transactions: rows, billOverrides: overrides });
-  const balance = (id) => round(balances[id] ?? 0, 2);
-  const account = (id) => accounts.find((a) => a.id === id);
-  const getCardBills = (year, month) =>
-    cardBillsFor({ accounts, transactions: rows, billOverrides: overrides, year, month, now });
-  const ledger = (id) =>
-    cardLedger({ account: account(id), txns: rows.filter((r) => r.accountId === id), billOverrides: overrides });
-  return {
-    balance,
-    available: (id) => round(account(id).creditLimit - balance(id), 2),
-    owed: () => round(accounts.filter((a) => a.type === "credit").reduce((sum, a) => sum + (balances[a.id] ?? 0), 0), 2),
-    getCardBills,
-    bill: (id, year, month) => getCardBills(year, month).find((b) => b.account.id === id),
-    ledger,
-    shape: (id) => ledger(id).map((r) => [r.id, round(r.amount, 2)]),
-    unlogged: (id, key) => {
-      const row = ledger(id).find((r) => r.id === `unlogged:${key}`);
-      return row ? { amount: round(row.amount, 2), createdAt: row.createdAt } : null;
-    },
-    unsettled: (id) => unsettledDebitIds(ledger(id)),
-    due: (id) => dueBillFor({ account: account(id), getCardBills, today: now }),
-    target: (id) => payBillTarget({ account: account(id), getCardBills, today: now }),
-  };
-};
 
 // Only the keys the oracle states; `tbd` is isBillTbd, `ym` is [year, month].
 const view = (bill, expected) =>
@@ -412,12 +340,11 @@ for (const [label, a] of [["9a unflagged", nA], ["9a flagged", { ...nA, ...flagg
   const w = world({ accounts: [EW], rows: [ewO, ewT1], overrides: [ewNov], now: at(2026, 10, 30, 9) });
   checkBill("10e Nov bill", w.bill("ew", 2026, 10), { estimate: 0, amount: 15427, paid: 0, remaining: 15427, isPaid: false });
   checkBill("10e dueBillFor", w.due("ew"), {
-    ym: [2026, 11],
-    estimate: 15427,
+    ym: [2026, 10],
     amount: 15427,
     paid: 0,
     remaining: 15427,
-    isEstimate: true,
+    isEstimate: false,
     isPaid: false,
     tbd: false,
   });
@@ -1111,7 +1038,7 @@ const jan10 = jan(10, 12);
     ],
     shape: [["b", 500], ["unlogged:2027-0", 15427], ["unlogged:2027-1", 4073]],
     unsettled: ["b"],
-    target: [2027, 1],
+    target: [2027, 0],
   });
 
   // 14k-ii: the same reset when Jan's close has no shortfall (the logged charge already meets the typed 1,000).

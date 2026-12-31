@@ -10,11 +10,12 @@ interface AppDetailRowProps {
   value: string;
   tone?: RowTone;
   onPress?: () => void;
+  testID?: string;
 }
 
 const ROW_CLASS = "flex-row justify-between gap-4 py-1.5";
 
-export function AppDetailRow({ label, value, tone = "neutral", onPress }: AppDetailRowProps) {
+export function AppDetailRow({ label, value, tone = "neutral", onPress, testID }: AppDetailRowProps) {
   const content = (
     <>
       <AppText variant="meta">{label}</AppText>
@@ -26,11 +27,17 @@ export function AppDetailRow({ label, value, tone = "neutral", onPress }: AppDet
   );
 
   if (!onPress) {
-    return <View className={ROW_CLASS}>{content}</View>;
+    return <View testID={testID} className={ROW_CLASS}>{content}</View>;
   }
 
   return (
-    <TouchableOpacity className={ROW_CLASS} onPress={onPress} activeOpacity={0.7} hitSlop={{ top: 6, bottom: 6 }}>
+    <TouchableOpacity
+      testID={testID}
+      className={ROW_CLASS}
+      onPress={onPress}
+      activeOpacity={0.7}
+      hitSlop={{ top: 6, bottom: 6 }}
+    >
       {content}
     </TouchableOpacity>
   );

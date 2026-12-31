@@ -4,7 +4,6 @@ import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { sumBy } from "@/utils/collections";
 import { CardBillRow } from "@/components/accounts/CardBillRow";
-import { CardBillSheet, type CardBillSheetRef } from "@/components/accounts/CardBillSheet";
 import { TransferSheet, type TransferSheetRef } from "@/components/accounts/TransferSheet";
 import { LoanSheet, type LoanSheetRef } from "@/components/loans/LoanSheet";
 import { ActivityEntryRow } from "@/components/ActivityEntryRow";
@@ -13,6 +12,7 @@ import { BandHeader } from "@/components/BandHeader";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppText } from "@/components/ui/AppText";
 import { colors } from "@/constants/theme";
+import { usePayFlow } from "@/context/PayFlowContext";
 import { groupEntriesByDay } from "@/utils/groupEntriesByDay";
 import type { ActivityEntry, LedgerEntry } from "@/components/DayGroupedExpenseList";
 import type { CardBill, FeatherIconName, HomeBandSlot } from "@/types";
@@ -101,7 +101,7 @@ export function HomeExpenseSections({
   ListEmptyComponent,
   refreshControl,
 }: Props) {
-  const billSheetRef = useRef<CardBillSheetRef>(null);
+  const { openCardBillSheet } = usePayFlow();
   const transferSheetRef = useRef<TransferSheetRef>(null);
   const loanSheetRef = useRef<LoanSheetRef>(null);
   const sections = useMemo<HomeSection[]>(() => {
@@ -152,7 +152,7 @@ export function HomeExpenseSections({
   }, [overdue, upcoming, recentActivity, recentDayNets, collapsedSlots]);
 
   function openCardBill(bill: CardBill) {
-    billSheetRef.current?.present(bill, (dismiss) => (
+    openCardBillSheet(bill, (dismiss) => (
       <AppButton
         label="Details"
         variant="tonal"
@@ -218,7 +218,6 @@ export function HomeExpenseSections({
         contentContainerClassName="pb-[140px]"
         showsVerticalScrollIndicator={false}
       />
-      <CardBillSheet ref={billSheetRef} />
       <TransferSheet ref={transferSheetRef} />
       <LoanSheet ref={loanSheetRef} />
     </>

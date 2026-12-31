@@ -1,8 +1,9 @@
 import dayjs from "dayjs";
 import type { SQLiteDatabase } from "expo-sqlite";
+import { setAmount } from "@/db/cardBills";
 import { getDB } from "@/db/schema";
 import { withWriteTransaction } from "@/db/withWriteTransaction";
-import type { AccountTransaction, IncomeInput, TransactionKind } from "@/types";
+import type { AccountTransaction, CardBillOverride, IncomeInput, TransactionKind } from "@/types";
 
 interface TransactionRow {
   id: string; account_id: string; kind: string; amount: number;
@@ -75,6 +76,23 @@ export async function insertMany(ts: Omit<AccountTransaction, "id">[]): Promise<
   await withWriteTransaction(db, async (txn) => {
     for (const t of ts) {
       inserted.push(await insertRow(txn, t));
+    }
+  });
+  return inserted;
+}
+
+export async function insertCardBillPayment(
+  rows: Omit<AccountTransaction, "id">[],
+  statement: CardBillOverride | null
+): Promise<AccountTransaction[]> {
+  const db = await getDB();
+  const inserted: AccountTransaction[] = [];
+  await withWriteTransaction(db, async (txn) => {
+    if (statement != null) {
+      await setAmount(statement.accountId, statement.year, statement.month, statement.amount, txn);
+    }
+    for (const r of rows) {
+      inserted.push(await insertRow(txn, r));
     }
   });
   return inserted;

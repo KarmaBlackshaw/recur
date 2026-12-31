@@ -4,6 +4,7 @@ import dayjs from "dayjs";
 import { useNavigationContainerRef } from "expo-router";
 import { PayConfirmSheet, type PayConfirmSheetRef } from "@/components/PayConfirmSheet";
 import { PaySheet, type PayConfirmation, type PayDraft, type PaySheetRef, type PayTarget } from "@/components/PaySheet";
+import { CardBillSheet, type CardBillDraft, type CardBillSheetRef } from "@/components/accounts/CardBillSheet";
 import { AppButton } from "@/components/ui/AppButton";
 import type { SheetFooter } from "@/components/ui/AppBottomSheet";
 import { useAccounts } from "@/context/AccountContext";
@@ -21,7 +22,7 @@ import { parkedDraftStep } from "@/utils/navigation/parkedDraftStep";
 import { returnToOrigin } from "@/utils/navigation/returnToOrigin";
 import { formatAmount } from "@/utils/formatAmount";
 import { round } from "@/utils/round";
-import type { AccountTransaction, Expense } from "@/types";
+import type { AccountTransaction, CardBill, Expense } from "@/types";
 
 interface PayFlowValue {
   // Asks to confirm in a sheet, then pays when the amount is known (with an Undo snackbar); otherwise opens the Pay sheet to ask.
@@ -34,14 +35,15 @@ interface PayFlowValue {
   openBillSheet: (expense: Expense, year: number, month: number) => void;
   // The Pay sheet editing that one payment.
   openPaymentSheet: (expense: Expense, payment: AccountTransaction) => void;
+  // The card bill sheet (statement amount + payment). Drops any parked draft.
+  openCardBillSheet: (bill: CardBill, footer?: SheetFooter) => void;
   // Asks first, then reverts that one payment (with an Undo snackbar).
   revertPayment: (expense: Expense, payment: AccountTransaction) => Promise<void>;
 }
 
-interface TParkedPayDraft {
-  draft: PayDraft;
-  origin: string[];
-}
+type TParkedDraft =
+  | { sheet: "pay"; draft: PayDraft; origin: string[] }
+  | { sheet: "cardBill"; draft: CardBillDraft; origin: string[] };
 
 const PayFlowContext = createContext<PayFlowValue | null>(null);
 
@@ -53,7 +55,8 @@ function cycleSuffix(year: number, month: number): string {
 export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   const paySheetRef = useRef<PaySheetRef>(null);
   const payConfirmRef = useRef<PayConfirmSheetRef>(null);
-  const [parked, setParked] = useState<TParkedPayDraft | null>(null);
+  const cardBillSheetRef = useRef<CardBillSheetRef>(null);
+  const [parked, setParked] = useState<TParkedDraft | null>(null);
   const navigation = useNavigationContainerRef();
   const {
     getBillProgress,
@@ -82,7 +85,11 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
       if (step.action === "restore") {
         isDone = true;
         setParked(null);
-        paySheetRef.current?.restore(parked.draft);
+        if (parked.sheet === "pay") {
+          paySheetRef.current?.restore(parked.draft);
+        } else {
+          cardBillSheetRef.current?.restore(parked.draft);
+        }
         return;
       }
       if (step.action === "drop") {
@@ -117,7 +124,12 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   }
 
   function transferInFromPaySheet(draft: PayDraft, overdraft: OverdraftError): void {
-    setParked({ draft, origin: focusedRouteKeys(navigation.getRootState()) });
+    setParked({ sheet: "pay", draft, origin: focusedRouteKeys(navigation.getRootState()) });
+    transferIn(overdraft);
+  }
+
+  function transferInFromCardBillSheet(draft: CardBillDraft, overdraft: OverdraftError): void {
+    setParked({ sheet: "cardBill", draft, origin: focusedRouteKeys(navigation.getRootState()) });
     transferIn(overdraft);
   }
 
@@ -213,6 +225,10 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
         }
         presentPaySheet({ expense, year: cycleYear, month: cycleMonth, paymentId: id });
       },
+      openCardBillSheet: (bill, footer) => {
+        setParked(null);
+        cardBillSheetRef.current?.present(bill, footer);
+      },
       revertPayment,
     }),
     [getBillProgress, getMonthStatus, getPayments, payMonth, unpayMonth, revertPaymentRow, snackbar]
@@ -243,6 +259,7 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     <PayFlowContext.Provider value={value}>
       {children}
       <PaySheet ref={paySheetRef} onConfirm={confirm} onTransferIn={transferInFromPaySheet} />
+      <CardBillSheet ref={cardBillSheetRef} onTransferIn={transferInFromCardBillSheet} />
       <PayConfirmSheet ref={payConfirmRef} />
     </PayFlowContext.Provider>
   );

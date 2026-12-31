@@ -21,6 +21,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: npm test
       - run: npx expo export --platform android --platform ios --output-dir dist
 
   android:
@@ -41,4 +42,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       # ponytail: single ABI keeps CI ~3x faster; drop the flag to build all ABIs
       - run: ./gradlew assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon
+        working-directory: android
+      - run: ./gradlew :upcoming-bills-widget:testDebugUnitTest -PreactNativeArchitectures=x86_64 --no-daemon
         working-directory: android

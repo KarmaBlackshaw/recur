@@ -36,6 +36,7 @@ Data leaves your phone only through things you do or your phone does:
 
 - **Backup export.** When you tap Export in Settings, Recur writes one JSON file with your records, preferences and photos, then opens Android's share sheet. You choose where it goes. Once it reaches another app, such as an email app or a cloud drive, that app's privacy policy applies. Importing a backup reads a file you pick and adds what is missing.
 - **Android Auto Backup.** Recur's app manifest allows Android's own device backup. If your device backup is on, Android may copy Recur's app data to your Google account. You control this in your phone's Android settings. We do not receive that copy.
+- **This policy's web page.** When you tap Privacy policy in Settings, Recur asks your phone to open this policy's web page in your browser. Recur makes no network request and sends no data. Your browser and the page's host, GitHub Pages, handle that visit under their own privacy policies.
 
 Two technical notes, for full disclosure:
 

@@ -12,12 +12,12 @@ import { formatShortDate } from "@/utils/dates/formatShortDate";
 
 // Home's "Use today" line: the credit card a purchase made today gets the most days on before its bill is due.
 export function CardSuggestion({ today }: { today: Date }) {
-  const { activeAccounts, getBalance, transactions } = useAccounts();
+  const { activeAccounts, getBalance, transactions, billOverrides } = useAccounts();
 
-  // getBalance keeps its identity, so `transactions` re-ranks the cards when a balance changes.
+  // getBalance keeps its identity; a balance now depends on transactions, bill overrides and accounts, so those re-rank the cards.
   const suggestion = useMemo(
     () => suggestCard({ accounts: activeAccounts, getBalance, today }),
-    [activeAccounts, getBalance, transactions, today]
+    [activeAccounts, getBalance, transactions, billOverrides, today]
   );
 
   if (suggestion == null) {

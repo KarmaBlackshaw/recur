@@ -1,13 +1,6 @@
 import dayjs from "dayjs";
 import type { Expense, Period, Status } from "@/types";
 
-export function getDueDate(dueDay: number): Date {
-  const now = new Date();
-  const maxDay = dayjs(now).daysInMonth();
-  const clampedDay = Math.min(dueDay, maxDay);
-  return new Date(now.getFullYear(), now.getMonth(), clampedDay);
-}
-
 export function getDueDateForMonth(
   dueDay: number,
   year: number,
@@ -18,12 +11,12 @@ export function getDueDateForMonth(
   return new Date(year, month, clampedDay);
 }
 
-export function nextOccurrence(day: number): Date {
-  const thisMonth = getDueDate(day);
-  if (!dayjs(thisMonth).isBefore(dayjs(), "day")) {
+export function nextOccurrence(day: number, today: Date = new Date()): Date {
+  const thisMonth = getDueDateForMonth(day, today.getFullYear(), today.getMonth());
+  if (!dayjs(thisMonth).isBefore(today, "day")) {
     return thisMonth;
   }
-  const next = dayjs().add(1, "month");
+  const next = dayjs(today).add(1, "month");
   return getDueDateForMonth(day, next.year(), next.month());
 }
 

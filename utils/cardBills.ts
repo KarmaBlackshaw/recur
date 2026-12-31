@@ -1,7 +1,28 @@
 import dayjs from "dayjs";
 import type { CardBill, TransactionKind } from "@/types";
 
-export type CardTxn = { id: string; amount: number; createdAt: string; kind: TransactionKind };
+export type CardTxn = {
+  id: string;
+  amount: number;
+  createdAt: string;
+  kind: TransactionKind | "unlogged";
+  isStatementAware?: boolean;
+  cycleYear?: number | null;
+  cycleMonth?: number | null;
+};
+
+// Same createdAt → every real row before an "unlogged" row (kind, never the id alphabet) → then id.
+export function compareCardTxns(x: CardTxn, y: CardTxn): number {
+  const byTime = x.createdAt.localeCompare(y.createdAt);
+  if (byTime !== 0) {
+    return byTime;
+  }
+  const byRank = (x.kind === "unlogged" ? 1 : 0) - (y.kind === "unlogged" ? 1 : 0);
+  if (byRank !== 0) {
+    return byRank;
+  }
+  return x.id.localeCompare(y.id);
+}
 
 export type BillSummary = {
   cutoff: Date;
@@ -45,6 +66,31 @@ export function billForPurchase(statementDay: number, dueDay: number, day: Date)
   }
 }
 
+export type BillKey = { statementDay: number; dueDay: number; year: number; month: number };
+
+const inOwnCycle = (createdAt: string, bill: BillKey) =>
+  dayjs(billForPurchase(bill.statementDay, bill.dueDay, new Date(createdAt)).cutoff).isSame(
+    billDates(bill.statementDay, bill.dueDay, bill.year, bill.month).cutoff,
+    "day"
+  );
+
+// A payment the bill sheet made for this bill (tagged with its due month) and dated inside the bill's own cycle pays it,
+// instead of shrinking its statement. Lives here, not in its own file: computeBill needs it and can't import from "@/".
+export function paysBillEarly(txn: CardTxn, bill: BillKey): boolean {
+  if (txn.kind !== "transfer" || txn.amount >= 0) {
+    return false;
+  }
+  if (txn.cycleYear !== bill.year || txn.cycleMonth !== bill.month) {
+    return false;
+  }
+  return inOwnCycle(txn.createdAt, bill);
+}
+
+// An Adjust balance row (flagged) dated inside this bill's own cycle: once the bill is typed it sits outside the statement.
+export function adjustsOwnCycle(txn: CardTxn, bill: BillKey): boolean {
+  return txn.kind === "adjust" && txn.isStatementAware === true && inOwnCycle(txn.createdAt, bill);
+}
+
 export function computeBill(a: {
   txns: CardTxn[];
   statementDay: number;
@@ -60,11 +106,25 @@ export function computeBill(a: {
   let balance = 0;
   let paid = 0;
   let adjustPaid = 0;
-  const txns = [...a.txns].sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.id.localeCompare(y.id));
+  const txns = [...a.txns].sort(compareCardTxns);
   for (const txn of txns) {
     const at = dayjs(txn.createdAt);
+    if (paysBillEarly(txn, a)) {
+      if (!at.isAfter(a.now)) {
+        paid += -txn.amount;
+      }
+      continue;
+    }
     if (!at.isAfter(cutoffEnd)) {
+      // A statement's own unlogged part never inflates its own estimate; later statements still count it.
+      if (txn.kind === "unlogged" && at.isSame(cutoff, "day")) {
+        continue;
+      }
       balance += txn.amount;
+      // A typed bill reads an Adjust in its own cycle like one after the cut-off; the estimate keeps the row.
+      if (a.override != null && adjustsOwnCycle(txn, a) && !at.isAfter(a.now)) {
+        adjustPaid = Math.max(0, adjustPaid - txn.amount);
+      }
     } else if (!at.isAfter(a.now)) {
       if (txn.kind === "adjust") {
         // An upward adjustment after the cut-off reverses earlier adjustment payments before it counts as a new charge.
@@ -128,12 +188,13 @@ export function unsettledDebitIds(txns: CardTxn[]): Set<string> {
   const credits = txns.reduce((sum, { amount }) => (amount < 0 ? sum - amount : sum), 0);
   const debits = txns
     .filter(({ amount }) => amount > 0)
-    .sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.id.localeCompare(y.id));
+    .sort(compareCardTxns);
   const unsettled = new Set<string>();
   let running = 0;
   for (const debit of debits) {
     running += debit.amount;
-    if (running > credits + EPSILON) {
+    // An unlogged row is in-memory only: it settles in the FIFO but has no id in the DB to return.
+    if (debit.kind !== "unlogged" && running > credits + EPSILON) {
       unsettled.add(debit.id);
     }
   }

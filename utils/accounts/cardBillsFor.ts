@@ -1,5 +1,7 @@
-import dayjs from "dayjs";
 import { computeBill } from "@/utils/cardBills";
+import { cardLedger } from "@/utils/accounts/cardLedger";
+import { isBillActive } from "@/utils/accounts/isBillActive";
+import { isBillCard } from "@/utils/accounts/isBillCard";
 import type { Account, AccountTransaction, CardBill, CardBillOverride } from "@/types";
 
 // Every card's statement due in the given month. Pass in-effect transactions, not the raw ledger.
@@ -20,19 +22,16 @@ export function cardBillsFor({
 }): CardBill[] {
   const bills: CardBill[] = [];
   for (const account of accounts) {
-    const { statementDay, dueDay } = account;
-    if (account.type !== "credit" || statementDay == null || dueDay == null) {
+    if (!isBillCard(account)) {
       continue;
     }
+    const { statementDay, dueDay } = account;
     const txns = transactions.filter((t) => t.accountId === account.id);
+    const ledger = cardLedger({ account, txns, billOverrides });
     const override =
       billOverrides.find((o) => o.accountId === account.id && o.year === year && o.month === month)?.amount ?? null;
-    const bill = computeBill({ txns, statementDay, dueDay, year, month, override, now });
-    if (dayjs(bill.cutoff).isBefore(dayjs(account.createdAt).startOf("month"))) {
-      continue;
-    }
-    // An archived card has no bills after it was archived; earlier ones stay part of past months.
-    if (account.archivedAt && dayjs(bill.dueDate).isAfter(dayjs(account.archivedAt), "day")) {
+    const bill = computeBill({ txns: ledger, statementDay, dueDay, year, month, override, now });
+    if (!isBillActive(account, bill)) {
       continue;
     }
     bills.push({ ...bill, account, year, month });

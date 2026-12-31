@@ -7,7 +7,7 @@ What the Play Console listing for Recur needs, and how each file was made. The a
 | File | What it is | How it is made or used |
 |---|---|---|
 | `console-answers.md` | Answers to each Play Console form for a new personal developer account, one section per form. §12 is the first upload, in order. | Read in Play Console. The owner's choices are in §2, §4, §6 and §11. |
-| `privacy-policy.md` | Privacy policy text. Has `[CONTACT_EMAIL]` and `[EFFECTIVE_DATE]` placeholders. Not hosted yet. | Fill the two placeholders, then host this file exactly as it is, as a public HTTPS page. Paste the URL into App content (`console-answers.md` §12 step 10). |
+| `privacy-policy.md` | Privacy policy text. Has `[CONTACT_EMAIL]` and `[EFFECTIVE_DATE]` placeholders, filled at build time by `scripts/build-privacy-policy-page.mjs` and published by `.github/workflows/privacy-policy-pages.yml` to https://karmablackshaw.github.io/recur/privacy-policy/. | One-time setup in `console-answers.md` §12 step 10, then paste the URL into App content. |
 | `privacy-policy-evidence.md` | Evidence table: each claim in `privacy-policy.md` with its file and line in the code. | Internal trace. It is never published, so do not host or link it. |
 | `listing.md` | Field counts and open items for the listing. | The count command is in the file. It does not repeat the copy. |
 | `listing/app-name.txt` | Store name, 24 of 30 characters. | Create app and the store listing. |
@@ -61,8 +61,8 @@ The seeded data is made up and uses generic account and bill names only.
 
 ## Pending
 
-- **Privacy policy hosting.** Fill `[CONTACT_EMAIL]` and `[EFFECTIVE_DATE]` in `privacy-policy.md`, host that file exactly as it is as a public HTTPS page, and paste the URL under App content → Privacy policy. `privacy-policy-evidence.md` stays unpublished. Not done yet.
-- **In-app privacy policy link.** This is an app change: a Settings row that opens the hosted URL. It needs a new build. It is required before the closed test, not before the internal upload (decision D24).
+- **Privacy policy hosting.** One-time setup for the owner: enable GitHub Pages with the "GitHub Actions" source, add the secret `PRIVACY_CONTACT_EMAIL` and the variable `PRIVACY_EFFECTIVE_DATE`, then run the "Privacy policy pages" workflow (`console-answers.md` §12 step 10). Paste https://karmablackshaw.github.io/recur/privacy-policy/ under App content → Privacy policy. `privacy-policy-evidence.md` stays unpublished. Not done yet.
+- **In-app privacy policy link.** Built: Settings → About → Privacy policy opens the hosted URL. It needs the next build. It is required before the closed test, not before the internal upload (decision D24).
 - **Owner choices** in `console-answers.md`: account type and financial features (§2), Data safety and `allowBackup` (§4), target audience (§6), category (§11).
 - **Closed test.** A new personal account needs at least 12 testers opted in for 14 days in a row before production (`console-answers.md` §1 and §12 step 12).
 - **First upload.** Follow `console-answers.md` §12, steps 1 to 13, in order.

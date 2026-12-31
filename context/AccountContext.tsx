@@ -40,6 +40,9 @@ import { unsettledDebitIds } from "@/utils/cardBills";
 import { cardBillsFor } from "@/utils/accounts/cardBillsFor";
 import { autoTransferNotes } from "@/utils/accounts/autoTransferNotes";
 import { paymentLookup } from "@/utils/accounts/paymentLookup";
+import { accountBalances } from "@/utils/accounts/accountBalances";
+import { cardLedger } from "@/utils/accounts/cardLedger";
+import { isBillCard } from "@/utils/accounts/isBillCard";
 import { CASH_ACCOUNT_ID, DELETED_ACCOUNT } from "@/constants/accounts";
 import { TRANSFER_CATEGORY } from "@/constants/categories";
 import { findOverdraft, type TBalanceChange } from "@/utils/accounts/findOverdraft";
@@ -65,10 +68,6 @@ type Action =
   | { type: "ADD_ACCOUNT"; payload: Account }
   | { type: "ADD_TRANSACTIONS"; payload: AccountTransaction[] }
   | { type: "REMOVE_TRANSACTIONS"; payload: string[] };
-
-function isBillCard(account: Account) {
-  return account.type === "credit" && account.statementDay != null && account.dueDay != null;
-}
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -268,13 +267,10 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     return () => subscription.remove();
   }, [runInterest]);
 
-  const balances = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const t of transactions) {
-      map[t.accountId] = (map[t.accountId] ?? 0) + t.amount;
-    }
-    return map;
-  }, [transactions]);
+  const balances = useMemo(
+    () => accountBalances({ accounts: state.accounts, transactions, billOverrides: state.billOverrides }),
+    [state.accounts, transactions, state.billOverrides]
+  );
 
   const getBalance = useMemoizedFn((accountId: string) => round(balances[accountId] ?? 0, 2));
 
@@ -373,6 +369,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     }
     const txn = await insertTransaction({
       ...emptyTxnFields(),
+      isStatementAware: true,
       accountId: id,
       kind: "adjust",
       amount,
@@ -452,7 +449,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   });
 
   const buildTransferRows = (
-    { fromId, toId, amount, fee, income, incomeAccountId, note, createdAt: when }: TransferInput,
+    { fromId, toId, amount, fee, income, incomeAccountId, note, createdAt: when, bill }: TransferInput,
     transferId: string
   ): Omit<AccountTransaction, "id">[] => {
     const from = state.accounts.find((a) => a.id === fromId);
@@ -470,6 +467,9 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     const feeValue = round(fee, 2);
     const incomeValue = round(income, 2);
     if (!(value > 0) || feeValue < 0 || incomeValue < 0 || fromId === toId) {
+      throw new Error("Invalid transfer");
+    }
+    if (bill && to.type !== "credit") {
       throw new Error("Invalid transfer");
     }
     const incomeAccount = state.accounts.find((a) => a.id === incomeAccountId);
@@ -491,6 +491,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
       },
       {
         ...emptyTxnFields(),
+        ...(bill ? { cycleYear: bill.year, cycleMonth: bill.month } : {}),
         accountId: toId,
         kind: "transfer",
         amount: to.type === "credit" ? -value : value,
@@ -537,7 +538,17 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   });
 
   const updateTransfer = useMemoizedFn(async (transferId: string, input: TransferInput) => {
-    const rows = buildTransferRows(input, transferId);
+    // The bill tag follows an edit while the destination card is unchanged; a new card never inherits the old card's bill.
+    const tagged = transactions.find(
+      (t) =>
+        t.transferId === transferId &&
+        t.accountId === input.toId &&
+        t.kind === "transfer" &&
+        t.cycleYear != null &&
+        t.cycleMonth != null
+    );
+    const bill = input.bill ?? (tagged?.cycleYear != null && tagged.cycleMonth != null ? { year: tagged.cycleYear, month: tagged.cycleMonth } : undefined);
+    const rows = buildTransferRows({ ...input, bill }, transferId);
     const error = overdraftError(rows, (t) => t.transferId === transferId);
     if (error) {
       throw error;
@@ -697,11 +708,20 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     const map = new Map<string, Set<string>>();
     for (const account of state.accounts) {
       if (isBillCard(account)) {
-        map.set(account.id, unsettledDebitIds(transactions.filter((t) => t.accountId === account.id)));
+        map.set(
+          account.id,
+          unsettledDebitIds(
+            cardLedger({
+              account,
+              txns: transactions.filter((t) => t.accountId === account.id),
+              billOverrides: state.billOverrides,
+            })
+          )
+        );
       }
     }
     return map;
-  }, [state.accounts, transactions]);
+  }, [state.accounts, transactions, state.billOverrides]);
 
   const isTxnCharged = useCallback(
     (txn: AccountTransaction) => unsettledByCard.get(txn.accountId)?.has(txn.id) ?? false,

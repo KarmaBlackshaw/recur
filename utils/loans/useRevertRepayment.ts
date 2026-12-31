@@ -41,6 +41,8 @@ export function useRevertRepayment(): (repayment: TRepayment) => void {
       borrower,
       accountLabel: account,
       owesAgain: owed > 0 ? owed : undefined,
+      others: loans.repaymentRemovalPlan(repayment).others,
+      accountNameOf: nameOf,
     });
 
     const revert = async () => {

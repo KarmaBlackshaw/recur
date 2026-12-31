@@ -21,6 +21,7 @@ import { CardColorPicker, CardIconPicker, CardLogoPicker, CardTemplatePicker } f
 import { DEFAULT_CARD_COLOR } from "@/constants/cardColors";
 import { findBank, type BankId } from "@/constants/banks";
 import { CASH_ACCOUNT_ID, DELETED_ACCOUNT } from "@/constants/accounts";
+import { canDeleteAccount } from "@/utils/accounts/canDeleteAccount";
 import { cycleStateOn, formatOrdinal } from "@/utils/dateHelpers";
 import { formatAmount } from "@/utils/formatAmount";
 import { signedAmount } from "@/utils/signedAmount";
@@ -333,6 +334,9 @@ export default function EditAccountScreen() {
     if (!editingAccount) {
       return;
     }
+    if (!canDeleteAccount(editingAccount.id)) {
+      return;
+    }
     const loanTransactions = accounts.transactions.filter((t) => t.accountId === editingAccount.id && t.loanId != null);
     const repaymentCount = loanTransactions.filter((t) => t.kind === "loan_in").length;
     const lentCount = loanTransactions.filter((t) => t.kind === "loan_out").length;
@@ -616,8 +620,8 @@ export default function EditAccountScreen() {
             <AppButton label="Archive account" variant="ghost" onPress={confirmArchive} className="mt-3" />
           )
         )}
-        {isEditing && (
-          <AppButton label="Delete account" variant="destructive" onPress={confirmDelete} className="mt-3" />
+        {editingAccount && canDeleteAccount(editingAccount.id) && (
+          <AppButton testID="account-delete" label="Delete account" variant="destructive" onPress={confirmDelete} className="mt-3" />
         )}
 
         <View className="h-8" />

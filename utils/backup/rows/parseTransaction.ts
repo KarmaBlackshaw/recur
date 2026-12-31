@@ -1,5 +1,14 @@
 import { TRANSACTION_KIND_LABEL, type AccountTransaction } from "@/types";
-import { isBoolean, isFiniteNumber, isInteger, isKeyOf, isMonthIndex, isOptional, isRecord, isString } from "@/utils/backup/guards";
+import {
+  isBoolean,
+  isFiniteNumber,
+  isInteger,
+  isKeyOf,
+  isMonthIndex,
+  isOptional,
+  isRecord,
+  isString,
+} from "@/utils/backup/guards";
 import type { TAllFields } from "@/utils/backup/types";
 
 export function parseTransaction(value: unknown): AccountTransaction | null {

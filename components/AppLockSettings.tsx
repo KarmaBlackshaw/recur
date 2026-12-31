@@ -1,12 +1,12 @@
 import React, { useRef } from "react";
-import { Alert, Linking, Platform, Switch, TouchableOpacity, View } from "react-native";
+import { Alert, Linking, Platform, TouchableOpacity, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import { useAppLock } from "@/context/AppLockContext";
 import { LockAfterSheet, type LockAfterSheetRef } from "@/components/LockAfterSheet";
 import { lockAfterLabel } from "@/utils/appLock/lockAfterLabel";
 import { AppText } from "@/components/ui/AppText";
 import { AppLabel } from "@/components/ui/AppLabel";
-import { colors } from "@/constants/theme";
+import { AppSwitch } from "@/components/ui/AppSwitch";
 
 // Android has no app-switcher blur: hiding the screen there marks the window secure, which blocks screenshots too.
 const APP_LOCK_CAPTION =
@@ -69,12 +69,11 @@ export function AppLockSettings() {
               {APP_LOCK_CAPTION}
             </AppText>
           </View>
-          <Switch
+          <AppSwitch
             value={isEnabled}
             onValueChange={handleToggle}
-            trackColor={{ false: "rgba(255,255,255,0.15)", true: colors.primary }}
-            thumbColor="#FFFFFF"
             accessibilityLabel="App lock"
+            testID="settings-app-lock-switch"
           />
         </View>
         <View className="h-px bg-white/[0.07]" />

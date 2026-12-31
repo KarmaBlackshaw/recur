@@ -30,6 +30,7 @@ const { planBillMonthRestore } = await import("../utils/backup/planBillMonthRest
 const { selectLogosToRestore } = await import("../utils/backup/selectLogosToRestore.ts");
 const { applyRestoredLogos } = await import("../utils/backup/applyRestoredLogos.ts");
 const { buildReversal } = await import("../utils/reversals/buildReversal.ts");
+const { accountBalances } = await import("../utils/accounts/accountBalances.ts");
 
 const CREATED = "2026-01-01T00:00:00.000Z";
 // Not a preset category: importing an expense that is already here still bumps its category's recency
@@ -113,9 +114,9 @@ function monthRow(expenseId, year, month, overrides = {}) {
   return { expenseId, year, month, status: "paid", amount: null, paidAt: null, ...overrides };
 }
 
-function v11(overrides = {}) {
+function v12(overrides = {}) {
   return {
-    version: 11,
+    version: 12,
     exportedAt: "2026-06-01T00:00:00.000Z",
     expenses: [],
     categories: [],
@@ -156,7 +157,8 @@ const parseText = (backup) => parseBackup(JSON.stringify(backup));
 
 // Imports a backup text into a brand-new database: a worker thread gets its own module graph, so its getDB opens a
 // new file in workerData.directory instead of reusing this script's cached connection. Posts the summary, every
-// table and the files the import left on the worker's in-memory file system.
+// table, the accounts / transactions / card bills as the app reads them, and the files the import left on the
+// worker's in-memory file system.
 const FRESH_IMPORT_WORKER = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { root, directory, text } = workerData;
@@ -169,6 +171,9 @@ const load = (file) => import(new URL(file, root).href);
   configureSqlite({ directory });
   const { getDB } = await load("db/schema.ts");
   const { importBackup } = await load("utils/backup.ts");
+  const { getAll: getAllAccounts } = await load("db/accounts.ts");
+  const { getAll: getAllTransactions } = await load("db/accountTransactions.ts");
+  const { getAll: getAllCardBills } = await load("db/cardBills.ts");
   const backupPath = cacheDirectory + "fresh-import.json";
   files.set(backupPath, text);
   setPickedDocument(backupPath);
@@ -179,7 +184,12 @@ const load = (file) => import(new URL(file, root).href);
   for (const { name } of names) {
     tables[name] = await db.getAllAsync('SELECT * FROM "' + name + '" ORDER BY rowid');
   }
-  parentPort.postMessage({ summary, tables, files: Object.fromEntries(files) });
+  const domain = {
+    accounts: await getAllAccounts(),
+    transactions: await getAllTransactions(),
+    billOverrides: await getAllCardBills(),
+  };
+  parentPort.postMessage({ summary, tables, domain, files: Object.fromEntries(files) });
 })();
 `;
 
@@ -248,8 +258,21 @@ try {
   }
 
   {
+    const parsed = parseText({
+      version: 3,
+      exportedAt: "2024-06-01T00:00:00.000Z",
+      expenses: [],
+      categories: [],
+      accounts: [{ id: "v3-a", name: "BPI", type: "credit", createdAt: CREATED }],
+      transactions: [{ id: "v3-t", accountId: "v3-a", kind: "income", amount: 10, createdAt: CREATED }],
+    });
+    assert.equal(parsed.transactions[0].isStatementAware, false, "v3: an absent isStatementAware becomes false");
+  }
+
+  {
     const parsed = parseText(
-      v11({
+      v12({
+        version: 11,
         accounts: [{ id: "v11-a", name: "BPI", type: "debit", icon: "not-an-icon", createdAt: CREATED }],
         transactions: [{ id: "v11-t", accountId: "v11-a", kind: "income", amount: 10, createdAt: CREATED }],
         loans: [{ id: "v11-l", borrower: "Ana", principal: 100, accountId: null, lentAt: CREATED, interest: { type: "none" }, createdAt: CREATED }],
@@ -260,6 +283,7 @@ try {
     assert.equal(parsed.transactions[0].reversesId, null, "v11: an absent reversesId becomes null");
     assert.equal(parsed.transactions[0].repaymentId, null, "v11: an absent repaymentId becomes null");
     assert.deepEqual(parsed.loans[0].photos, [], "v11: absent loan photos become []");
+    assert.equal(parsed.transactions[0].isStatementAware, false, "v11: an absent isStatementAware becomes false");
   }
 
   // Full-row round-trip: every optional field non-null, so a parser that drops or mis-maps one fails here.
@@ -337,7 +361,7 @@ try {
     const logo = { accountId: "rt-a", filename: "rt-logo.png", data: "aGVsbG8=" };
     const loanPhoto = { loanId: "rt-l", filename: "rt-photo.jpg", data: "d29ybGQ=" };
     const parsed = parseText(
-      v11({
+      v12({
         expenses: [expense],
         categories: ["Bills"],
         incomeCategories: ["Salary"],
@@ -367,9 +391,9 @@ try {
   }
 
   {
-    const withExpense = (overrides) => v11({ expenses: [expenseRow("bad-e", overrides)] });
-    const withMonth = (overrides) => v11({ months: [monthRow("bad-e", 2026, 0, overrides)] });
-    const withTxn = (overrides) => v11({ transactions: [txnRow("bad-t", "bad-a", -10, overrides)] });
+    const withExpense = (overrides) => v12({ expenses: [expenseRow("bad-e", overrides)] });
+    const withMonth = (overrides) => v12({ months: [monthRow("bad-e", 2026, 0, overrides)] });
+    const withTxn = (overrides) => v12({ transactions: [txnRow("bad-t", "bad-a", -10, overrides)] });
     const damaged = [
       ["expense dueDay 0", withExpense({ dueDay: 0 })],
       ["expense dueDay 32", withExpense({ dueDay: 32 })],
@@ -383,8 +407,12 @@ try {
       ["unknown transaction kind", withTxn({ kind: "gift" })],
       ["reversal without reversesId", withTxn({ kind: "reversal" })],
       ["payment with a reversesId", withTxn({ reversesId: "bad-x" })],
-      ["unknown account type", v11({ accounts: [accountRow("bad-a", { type: "savings" })] })],
-      ["non-string category", v11({ categories: ["Food", 7] })],
+      ["transaction isStatementAware 'true'", withTxn({ isStatementAware: "true" })],
+      ["transaction isStatementAware 1", withTxn({ isStatementAware: 1 })],
+      ["transaction isStatementAware 0", withTxn({ isStatementAware: 0 })],
+      ["transaction isStatementAware {}", withTxn({ isStatementAware: {} })],
+      ["unknown account type", v12({ accounts: [accountRow("bad-a", { type: "savings" })] })],
+      ["non-string category", v12({ categories: ["Food", 7] })],
       ["missing expenses array", { version: 11, exportedAt: CREATED, categories: [] }],
     ];
     for (const [label, file] of damaged) {
@@ -396,14 +424,14 @@ try {
 
     for (const [label, text] of [
       ["bad JSON", "{ not json"],
-      ["version 0", JSON.stringify({ ...v11(), version: 0 })],
+      ["version 0", JSON.stringify({ ...v12(), version: 0 })],
       ["an array", "[]"],
       ["a number", "42"],
     ]) {
       assert.throws(() => parseBackup(text), { message: NOT_A_BACKUP }, `NOT_A_BACKUP: ${label}`);
     }
     assert.throws(
-      () => parseText({ ...v11(), version: BACKUP_VERSION + 1 }),
+      () => parseText({ ...v12(), version: BACKUP_VERSION + 1 }),
       { message: NEWER_BACKUP },
       "NEWER_BACKUP: a version above BACKUP_VERSION"
     );
@@ -674,7 +702,7 @@ try {
       logoUri: null,
       bank: null,
     };
-    const bank = await addAccount({
+    const { account: bank } = await addAccount({
       ...accountInput,
       name: "Payroll",
       type: "debit",
@@ -686,7 +714,7 @@ try {
       bank: "bpi",
     });
     files.set(resolveAccountLogo(bank.logoUri), LOGO_DATA);
-    const card = await addAccount({
+    const { account: card } = await addAccount({
       ...accountInput,
       name: "Visa",
       type: "credit",
@@ -696,7 +724,18 @@ try {
       reminderDaysBefore: 3,
       icon: "card-outline",
     });
+    // Bills only count from the card's creation month, so date the card before the statements below.
+    await db.runAsync("UPDATE accounts SET created_at = ? WHERE id = ?", [CREATED, card.id]);
     await addTransaction({ ...emptyTxnFields(), accountId: bank.id, kind: "income", amount: 30000, category: "Side gigs", createdAt: "2026-05-01T08:00:00.000Z" });
+    // Dated inside the typed June statement's own cycle (May 6 – Jun 5), so the flag moves the card's balance.
+    await addTransaction({
+      ...emptyTxnFields(),
+      accountId: card.id,
+      kind: "adjust",
+      amount: 500,
+      isStatementAware: true,
+      createdAt: "2026-05-18T10:00:00.000Z",
+    });
     await insertCategory("Round trip bills");
     await insertCategory("Side gigs", "income");
 
@@ -761,6 +800,7 @@ try {
     });
 
     await setCardBillAmount(card.id, 2026, 4, 4500.5);
+    await setCardBillAmount(card.id, 2026, 5, 3000);
     const loan = await addLoan({
       borrower: "Carla",
       principal: 2000,
@@ -784,6 +824,7 @@ try {
     assert.match(exported[0], /^.+\/cache\/recur-backup-\d{4}-\d{2}-\d{2}\.json$/, "round trip: the backup file is in the cache folder");
     const text = files.get(exported[0]);
     assert.equal(JSON.parse(text).version, BACKUP_VERSION, "round trip: the export is stamped with the current backup version");
+    assert.equal(JSON.parse(text).version, 13, "round trip: the current backup version is 13");
 
     let parsed;
     assert.doesNotThrow(() => {
@@ -802,12 +843,21 @@ try {
     };
     assert.deepEqual(
       held.transactions.map((t) => t.kind).sort(),
-      ["income", "loan_out", "payment", "payment", "payment", "payment", "reversal"],
+      ["adjust", "income", "loan_out", "payment", "payment", "payment", "payment", "reversal"],
       "round trip: the source holds every kind of row seeded above"
     );
     for (const [key, rows] of Object.entries(held)) {
       assert.deepEqual(parsed[key], rows, `round trip: the parsed ${key} equal the database's rows`);
     }
+    assert.deepEqual(
+      parsed.transactions.filter((t) => t.isStatementAware).map((t) => [t.kind, t.accountId, t.amount]),
+      [["adjust", card.id, 500]],
+      "round trip: the parsed backup keeps isStatementAware true on the adjust row only"
+    );
+    assert.ok(
+      parsed.transactions.filter((t) => t.kind !== "adjust").every((t) => t.isStatementAware === false),
+      "round trip: every other row parses isStatementAware false"
+    );
     const heldPreferences = {};
     for (const key of BACKUP_PREFERENCE_KEYS) {
       const value = await getPreference(key);
@@ -835,6 +885,24 @@ try {
       assert.equal(fresh.tables[table].length, source[table].length, `round trip: the fresh database has every ${table} row`);
     }
     assert.deepEqual(balancesOf(fresh.tables), balancesOf(source), "round trip: every account balance matches the source");
+    const statementAware = (tables) =>
+      tables.account_transactions.filter((row) => row.statement_aware === 1).map((row) => [row.kind, row.account_id, row.amount]);
+    assert.deepEqual(statementAware(fresh.tables), [["adjust", card.id, 500]], "round trip: the fresh database flags only the adjust row statement_aware");
+    assert.ok(
+      fresh.tables.account_transactions.filter((row) => row.kind !== "adjust").every((row) => row.statement_aware === 0),
+      "round trip: every other fresh row has statement_aware 0"
+    );
+    const derivedSource = accountBalances({ accounts: held.accounts, transactions: held.transactions, billOverrides: held.cardBills });
+    assert.deepEqual(accountBalances(fresh.domain), derivedSource, "round trip: every derived (statement-aware) balance matches the source");
+    assert.notDeepEqual(
+      accountBalances({
+        accounts: held.accounts,
+        transactions: held.transactions.map((t) => ({ ...t, isStatementAware: false })),
+        billOverrides: held.cardBills,
+      }),
+      derivedSource,
+      "round trip: the flag changes the card's derived balance, so the match above can fail"
+    );
     const freshBank = fresh.tables.accounts.find((a) => a.id === bank.id);
     assert.equal(fresh.files[`${LOGO_DIR}${freshBank.logo_uri}`], LOGO_DATA, "round trip: the fresh device has the logo file");
     const freshPhotos = JSON.parse(fresh.tables.loans.find((l) => l.id === loan.id).photos);
@@ -857,7 +925,7 @@ try {
     await insertExpense(expense);
     await upsertMonthlyAmount(db, expense.id, 2026, 4, 1500);
     await assertHeld("(a) unpaid variable month", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         months: [monthRow(expense.id, 2026, 4, { amount: 1500, paidAt: "2026-04-28T10:00:00.000Z" })],
@@ -882,7 +950,7 @@ try {
     await insertTransaction(reversalRow("s4b-r", paid, "2026-05-12T08:00:00.000Z"));
     await setMonth(db, expense.id, 2026, 4, "unpaid", null, null);
     await assertHeld("(b) unpaid after a reversal", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         months: [monthRow(expense.id, 2026, 4, { amount: 800, paidAt: "2026-05-10T08:00:00.000Z" })],
@@ -901,7 +969,7 @@ try {
     await insertExpense(expense);
     await setMonth(db, expense.id, 2026, 4, "paid", 0, "2026-05-15T08:00:00.000Z");
     await assertHeld("(c) ₱0 paid month", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         months: [monthRow(expense.id, 2026, 4, { amount: 500, paidAt: "2026-05-15T08:00:00.000Z" })],
@@ -927,7 +995,7 @@ try {
     await insertExpense(expense);
     await insertTransaction(txnRow("s4d-p", account.id, -300, { expenseId: expense.id }));
     await assertHeld("(d) live one-off payment", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         transactions: [txnRow("s4d-p-backup", account.id, -300, { expenseId: expense.id })],
@@ -948,7 +1016,7 @@ try {
     await insertTransaction(paid);
     await setMonth(db, expense.id, 2026, 4, "paid", 700, paid.createdAt);
     await assertHeld("reversal of a skipped payment", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         months: [monthRow(expense.id, 2026, 4, { status: "unpaid", amount: null })],
@@ -970,7 +1038,7 @@ try {
     await insertTransaction(txnRow("s4q-local", account.id, -300, { expenseId: expense.id, cycleYear: 2026, cycleMonth: 4 }));
     await setMonth(db, expense.id, 2026, 4, "unpaid", 1000, null);
     await assertHeld("part-paid local month", {
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         months: [monthRow(expense.id, 2026, 4, { amount: 1000, paidAt: "2026-05-20T08:00:00.000Z" })],
@@ -1007,7 +1075,7 @@ try {
     await insertTransaction(txnRow("s4o-here-p", account.id, -250, { expenseId: here.id }));
     const balanceBefore = await balance(account.id);
     const summary = await runImport(
-      v11({
+      v12({
         expenses: [fresh, here],
         accounts: [account],
         transactions: [
@@ -1050,7 +1118,7 @@ try {
     return {
       expense,
       month,
-      backup: v11({ expenses: [expense], accounts: [account], transactions: [first, second, reversal], months: [month] }),
+      backup: v12({ expenses: [expense], accounts: [account], transactions: [first, second, reversal], months: [month] }),
     };
   };
 
@@ -1108,7 +1176,7 @@ try {
     const expense = expenseRow("s4u-e");
     const balanceBefore = await balance(account.id);
     const summary = await runImport(
-      v11({
+      v12({
         expenses: [expense],
         accounts: [account],
         transactions: [
@@ -1131,13 +1199,32 @@ try {
 
   // A card bill whose account is neither on the device nor in the backup is not inserted, and counts as unlinked.
   {
-    const summary = await runImport(v11({ cardBills: [{ accountId: "s4k-no-such-acc", year: 2026, month: 4, amount: 999 }] }));
+    const summary = await runImport(v12({ cardBills: [{ accountId: "s4k-no-such-acc", year: 2026, month: 4, amount: 999 }] }));
     assert.deepEqual(
       await db.getAllAsync("SELECT * FROM card_bills WHERE account_id = ?", ["s4k-no-such-acc"]),
       [],
       "unlinked card bill: not inserted"
     );
     assert.deepEqual(summary, summaryOf({ unlinked: 1 }), "unlinked card bill: counted as unlinked");
+  }
+
+  // Older files carry no isStatementAware on a transaction: they import it as 0 and read it back false.
+  for (const [label, version] of [["v3", 3], ["v11", 11]]) {
+    const prefix = `s4w-${label}`;
+    const accountId = `${prefix}-acc`;
+    const txnId = `${prefix}-t`;
+    const summary = await runImport(
+      v12({
+        version,
+        accounts: [{ id: accountId, name: `${label} card`, type: "credit", createdAt: CREATED }],
+        transactions: [{ id: txnId, accountId, kind: "adjust", amount: 250, createdAt: CREATED }],
+      })
+    );
+    assert.equal(summary.added.transactions, 1, `${label} statement flag: the transaction is added`);
+    const raw = await db.getFirstAsync("SELECT statement_aware FROM account_transactions WHERE id = ?", [txnId]);
+    assert.equal(raw.statement_aware, 0, `${label} statement flag: statement_aware is stored 0`);
+    const read = (await getAllTransactions()).find((t) => t.id === txnId);
+    assert.equal(read.isStatementAware, false, `${label} statement flag: it reads back isStatementAware false`);
   }
 
   // A legacy v3 file (no accounts or transactions) imports the months the device lacks and skips one it holds.
@@ -1195,7 +1282,7 @@ try {
     await insertTransaction(reversalRow(`${prefix}-r-old`, oldPayment, "2026-05-04T08:00:00.000Z"));
     const expenseBefore = (await getAllExpenses()).find((e) => e.id === localExpense.id);
     await assertHeld(label, {
-      backup: v11({
+      backup: v12({
         expenses: [backupExpense],
         accounts: [account],
         transactions: [txnRow(`${prefix}-p-new`, account.id, -300, { expenseId: backupExpense.id })],
@@ -1224,7 +1311,7 @@ try {
         txnRow(`s4f-p${month}`, account.id, -500, { expenseId: expense.id, cycleYear: 2026, cycleMonth: month, createdAt: paidAt })
       );
     }
-    const backup = v11({
+    const backup = v12({
       expenses: (await getAllExpenses()).filter((e) => e.id === expense.id),
       accounts: (await getAllAccounts()).filter((a) => a.id === account.id),
       transactions: (await getAllTransactions()).filter((t) => t.expenseId === expense.id),
@@ -1277,18 +1364,18 @@ try {
   {
     const writesBefore = writes.length;
     const emptyLogos = accountRow("s5a-acc", { logoUri: "gone.png" });
-    await runImport(v11({ accounts: [emptyLogos], logos: [] }));
+    await runImport(v12({ accounts: [emptyLogos], logos: [] }));
     assert.equal((await accountInDb(emptyLogos.id)).logo_uri, null, "logo: a new account without a logo file gets NULL");
 
     const noLogosKey = accountRow("s5b-acc", { logoUri: "gone.png" });
-    const withoutKey = v11({ accounts: [noLogosKey] });
+    const withoutKey = v12({ accounts: [noLogosKey] });
     delete withoutKey.logos;
     await runImport(withoutKey);
     assert.equal((await accountInDb(noLogosKey.id)).logo_uri, null, "logo: a backup with no logos key → NULL");
     assert.equal(writes.length, writesBefore, "logo: nothing written when there is no logo file");
 
     const withLogo = accountRow("s5c-acc", { logoUri: "bpi.png" });
-    await runImport(v11({ accounts: [withLogo], logos: [{ accountId: withLogo.id, filename: "bpi.png", data: "aGVsbG8=" }] }));
+    await runImport(v12({ accounts: [withLogo], logos: [{ accountId: withLogo.id, filename: "bpi.png", data: "aGVsbG8=" }] }));
     const restoredName = (await accountInDb(withLogo.id)).logo_uri;
     assert.equal(typeof restoredName, "string", "logo: the restored account has a logo file name");
     assert.notEqual(restoredName, "bpi.png", "logo: the file name is fresh, not the backup's");
@@ -1301,7 +1388,7 @@ try {
     const rowBefore = await accountInDb(existing.id);
     const writesBeforeExisting = writes.length;
     const summary = await runImport(
-      v11({
+      v12({
         accounts: [{ ...existing, name: "Renamed", logoUri: "theirs.png" }],
         logos: [{ accountId: existing.id, filename: "theirs.png", data: "dGhlaXJz" }],
       })
@@ -1329,7 +1416,7 @@ try {
     const expense = expenseRow(`${prefix}-e`, { amount: 200 });
     return {
       expense,
-      backup: v11({
+      backup: v12({
         expenses: [expense],
         accounts: [account],
         loans: [loan],

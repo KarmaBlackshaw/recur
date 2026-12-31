@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useRef } from "react";
 import { useMount } from "@/utils/useMount";
-import { View, TouchableOpacity, Alert, AppState, Linking, Switch, ScrollView } from "react-native";
+import { View, TouchableOpacity, Alert, AppState, Linking, ScrollView } from "react-native";
 import * as Notifications from 'expo-notifications';
 import dayjs from "dayjs";
 import { getPreference, setPreference } from '@/db/preferences';
@@ -29,7 +29,8 @@ import {
   PREF_NOTIFICATIONS_PERMISSION_ASKED,
   PREF_REMINDER_TIME,
 } from "@/constants/preferences";
-import { colors } from "@/constants/theme";
+import { AppSwitch } from "@/components/ui/AppSwitch";
+import { PRIVACY_POLICY_URL } from "@/constants/privacyPolicy";
 
 const version = Constants.expoConfig?.version ?? "—";
 
@@ -164,6 +165,15 @@ export default function SettingsScreen() {
     } catch (error) {
       console.error('Opening system Settings failed', error);
       Alert.alert("Couldn't open Settings", "Open your phone's Settings app and allow notifications for Recur.");
+    }
+  }
+
+  async function handleOpenPrivacyPolicy() {
+    try {
+      await Linking.openURL(PRIVACY_POLICY_URL);
+    } catch (error) {
+      console.error('Opening the privacy policy failed', error);
+      Alert.alert("Couldn't open privacy policy", `Open ${PRIVACY_POLICY_URL} in a browser.`);
     }
   }
 
@@ -413,12 +423,11 @@ export default function SettingsScreen() {
             <AppText variant="body-medium" className="flex-1 text-white text-sm">
               Notifications
             </AppText>
-            <Switch
+            <AppSwitch
               value={isNotificationsOn}
               onValueChange={handleToggleNotifications}
-              trackColor={{ false: 'rgba(255,255,255,0.15)', true: colors.primary }}
-              thumbColor="#FFFFFF"
               accessibilityLabel="Notifications"
+              testID="settings-notifications-switch"
             />
           </View>
           <View className="h-px bg-white/[0.07]" />
@@ -466,6 +475,22 @@ export default function SettingsScreen() {
               {version}
             </AppText>
           </View>
+          <View className="h-px bg-white/[0.07]" />
+          <TouchableOpacity
+            className="flex-row items-center px-5 py-4"
+            onPress={handleOpenPrivacyPolicy}
+            testID="settings-privacy-policy-row"
+          >
+            <View
+              className="w-8 h-8 rounded-lg items-center justify-center mr-3 bg-secondary"
+            >
+              <Feather name="shield" size={15} color="#FFFFFF" />
+            </View>
+            <AppText variant="body-medium" className="flex-1 text-white text-sm">
+              Privacy policy
+            </AppText>
+            <Feather name="external-link" size={16} color="rgba(255,255,255,0.25)" />
+          </TouchableOpacity>
         </View>
 
         {__DEV__ && (

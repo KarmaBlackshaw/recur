@@ -1,0 +1,100 @@
+# Privacy Policy: Recur - Bills & Expenses
+
+Effective date: [EFFECTIVE_DATE]
+
+## Who this covers
+
+This policy covers the Android app Recur - Bills & Expenses. In this policy, "we" is the developer listed on Recur's Google Play page, and "you" is the person using the app.
+
+Recur is a personal record keeper. You enter your recurring bills, accounts, cards and money you lent to people you know, and Recur adds it up for you. Pay only marks a bill as paid in Recur. Loans is a personal IOU record. No money moves through the app.
+
+Questions about this policy: [CONTACT_EMAIL]
+
+## What Recur stores and where
+
+Everything you enter stays on your phone, in Recur's private storage. There is no sign-up and no Recur account.
+
+Recur stores:
+
+- **Bills:** name, category, amount (or none yet), due day, how often it repeats, notes, and whether each month's bill is paid.
+- **Categories:** the category names you use for expenses and income.
+- **Accounts and cards:** name, type, bank name, colour, icon, interest and tax rates, credit limit, statement day, due day, reminder setting, and any logo you pick from your photos. Each card's monthly bill amount is stored too.
+- **Transactions:** payments, card charges, income, transfers and loan entries, each with its amount, date, category and any note you write.
+- **Loans:** the borrower's name, amount lent, date, interest terms, a note, and any photos you attach, such as a picture of an IOU or receipt.
+- **Transfer templates:** saved transfers with their accounts, amounts, fees and notes.
+- **Preferences:** the name you may set in Settings, your reminder time, whether reminders are on, how some screens are sorted or grouped, when you last made a backup, and your app lock settings.
+
+Photos you pick (loan photos and account logos) are copied into Recur's private storage. The original stays in your photo library.
+
+Recur does not ask for a bank login and cannot read your bank accounts. Amounts and names exist only because you typed them in or shared a text into the app.
+
+## What leaves the device
+
+Recur's code makes no network request. It has no servers, no analytics, no ads, no crash reporting and no account system. We do not receive, collect or sell your data.
+
+Data leaves your phone only through things you do or your phone does:
+
+- **Backup export.** When you tap Export in Settings, Recur writes one JSON file with your records, preferences and photos, then opens Android's share sheet. You choose where it goes. Once it reaches another app, such as an email app or a cloud drive, that app's privacy policy applies. Importing a backup reads a file you pick and adds what is missing.
+- **Android Auto Backup.** Recur's app manifest allows Android's own device backup. If your device backup is on, Android may copy Recur's app data to your Google account. You control this in your phone's Android settings. We do not receive that copy.
+
+Two technical notes, for full disclosure:
+
+- Recur's manifest declares the internet permission, which Android tooling adds to apps by default. Recur does not use it.
+- A push-messaging library (Firebase Messaging) is packaged inside the notifications library Recur uses. Recur never starts it, has no setup file for it, and sends nothing through it. Recur's reminders are scheduled on your phone.
+
+A hand-edited backup file could point an account logo at a web address. If you import such a file, Android would load that image from the web when the account shows. Backups made by Recur do not contain web addresses.
+
+## Permissions and why
+
+Recur asks for these permissions:
+
+- **Notifications:** to show bill reminders. They are scheduled on your phone. A reminder shows the bill name and amount. Recur asks after you save your first recurring bill or credit card with a due day.
+- **Biometric and fingerprint:** to lock the app with your phone's own screen lock, if you turn app lock on. Your phone checks your fingerprint, face, PIN or pattern. Recur never receives biometric data.
+- **Run at startup:** added by the notifications library so reminders can be set again after your phone restarts.
+- **Vibrate:** for small haptic taps when you use the app.
+- **Screen capture detection (Android 14 and newer):** declared by the screen protection library. Recur does not listen for screenshots.
+- **Storage on Android 12 and older:** read and write file access, limited by Android to version 12 and older. It is declared by the app's build template and the file-system library. Recur picks files and photos through Android's own pickers, which need no storage permission on newer versions.
+
+Recur's release build also declares permissions that come from the tools and libraries it is built with. Recur's own code does not use them:
+
+- **Internet, network state and wake lock:** see the notes above. Recur makes no network request.
+- **Messaging receive permission:** for the dormant push-messaging library described above.
+- **Draw over other apps:** added by the default app template. Recur never draws over other apps.
+- **Install referrer service:** added by a library. Recur's code does not call it.
+- **Launcher badge permissions** (16 of them, for phone makers' launchers): added by the notifications library. Recur does not set app badges.
+- **Private broadcast permission:** added by a core Android library so that messages Recur sends to itself stay private to Recur.
+- **Google Play services and data transport libraries:** these come in with the push-messaging library through the notifications library. They stay dormant, and Recur sends nothing through them.
+
+Recur does not ask for camera, microphone, contacts, location, SMS or advertising ID permission.
+
+## Shared text
+
+You can share text into Recur from another app, such as a bank or e-wallet text message. Recur reads the text on your phone to fill in the amount, date and account on a new form. Nothing is sent anywhere. The text is not stored unless you save the form.
+
+## App lock and screen protection
+
+App lock is optional and off by default. When it is on, Recur asks for your phone's screen lock when you open it and when you come back after the time you chose. While it is on, Recur is hidden in the recent apps list and Android blocks screenshots of it.
+
+## Widgets
+
+Recur has two home screen widgets. Upcoming bills lists late and due bills, with their names and amounts, on your home screen. Anyone who can see your home screen can see them. The widget keeps a copy of that list in Recur's private storage. Quick add opens a new expense, income, transfer or loan form. You choose whether to add either widget.
+
+## Retention and deletion
+
+Recur keeps your data until you delete it. You can delete records in the app, clear Recur's storage in Android settings, or uninstall the app. We hold no copy of your data. Copies you exported, or that Android's device backup made, stay where they were sent until you delete them there.
+
+## Security
+
+Your data sits in Recur's private storage, protected by Android's app sandbox. Recur does not encrypt the database separately. Use your phone's screen lock, and turn on Recur's app lock if you want another check when the app opens. Keep backup files somewhere you trust, because they are readable by anyone who has them.
+
+## Children
+
+Recur is not directed at children, and we do not knowingly collect anything from them. We collect nothing from anyone.
+
+## Changes
+
+If we change this policy, we will update the effective date above. A change that affects what Recur does with your data will come with a new version of the app.
+
+## Contact
+
+Questions or requests about this policy: [CONTACT_EMAIL]

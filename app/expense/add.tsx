@@ -1,7 +1,8 @@
 import React, { useMemo, useRef } from "react";
 import { maxBy, sumBy } from "@/utils/collections";
 import { round } from "@/utils/round";
-import { formatAmount } from "@/utils/formatAmount";
+import { isValidAmount } from "@/utils/expenses/isValidAmount";
+import { variableAmountFieldError } from "@/utils/expenses/variableAmountFieldError";
 import { useUpdateEffect } from "@/utils/useUpdateEffect";
 import { View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -64,11 +65,6 @@ const monthIndex = (iso: string) => dayjs(iso).year() * 12 + dayjs(iso).month();
 function isDayOfMonth(value: string): boolean {
   const day = parseInt(value, 10);
   return !isNaN(day) && day >= 1 && day <= 31;
-}
-
-function isValidAmount(value: string): boolean {
-  const amount = parseFloat(value);
-  return !isNaN(amount) && amount >= 0.01;
 }
 
 // Whether a stack screen (the bill screen or an editor) is about this expense; params are its URL params.
@@ -189,6 +185,7 @@ export default function AddExpenseScreen() {
     ? undefined
     : accounts.find((a) => a.id === accountIdWatched && a.type === "credit");
   const isVariableAmount = amountModeWatched === "variable";
+  const isVariableMonth = !isRegular && isVariableAmount;
   const isInstallmentMode = !isRegular && amountModeWatched === "installment";
 
   const plan = useInstallmentPlanForm({ form, editingExpense, payCard, isInstallmentMode });
@@ -227,18 +224,13 @@ export default function AddExpenseScreen() {
       latest: isPaid ? rows[rows.length - 1] : undefined,
       othersPaid: round(sumBy(settled, (t) => Math.abs(t.amount)), 2),
       isPaid,
-      hasRows: rows.length > 0,
+      payments: rows.map((t) => Math.abs(t.amount)),
     };
   }
 
-  function paidSoFarError(amount: string) {
-    const parsedAmount = parseFloat(amount);
-    if (!editingExpense || !isVariableAmount || isRegular || isNaN(parsedAmount)) {
-      return undefined;
-    }
-    const { isPaid, hasRows, othersPaid } = monthPayments(editingExpense);
-    const isBelowPaid = isPaid ? othersPaid > 0 && parsedAmount <= othersPaid : hasRows && parsedAmount < othersPaid;
-    return isBelowPaid ? `Already paid ${formatAmount(othersPaid)} this month` : undefined;
+  function variableError(value: string) {
+    const { isPaid, payments } = editingExpense ? monthPayments(editingExpense) : { isPaid: false, payments: [] };
+    return variableAmountFieldError({ value, isPaid, payments });
   }
 
   // Ends can't be before this month (or before the plan starts).
@@ -317,7 +309,7 @@ export default function AddExpenseScreen() {
   }
 
   React.useEffect(() => {
-    if (getValues("amount") !== "") {
+    if (getValues("amount") !== "" || isVariableMonth) {
       trigger("amount");
     }
   }, [accountIdWatched, isVariableAmount, transactions]);
@@ -386,11 +378,14 @@ export default function AddExpenseScreen() {
       return plan.saveBlocker();
     }
     const isAmountEmpty = amountWatched.trim() === "";
-    if (!isVariableAmount && isAmountEmpty && isRegular) {
+    if (!isVariableMonth && isAmountEmpty && isRegular) {
       return "Enter an amount to save";
     }
-    if (!isVariableAmount && !isAmountEmpty && !isValidAmount(amountWatched)) {
+    if (!isVariableMonth && !isAmountEmpty && !isValidAmount(amountWatched)) {
       return "Fix the amount to save";
+    }
+    if (isVariableMonth && variableError(amountWatched) !== undefined) {
+      return "Fix this month's amount to save";
     }
     if (!isRegular && !payCard && !isDayOfMonth(dueDayWatched)) {
       return "Pick a due day to save";
@@ -517,16 +512,17 @@ export default function AddExpenseScreen() {
             name="amount"
             rules={{
               validate: (v) => {
-                if (!isVariableAmount) {
-                  if (v === "" || v === undefined) {
-                    // A regular expense is money already spent, so it needs an amount.
-                    return isRegular ? "Enter an amount" : true;
-                  }
-                  if (!isValidAmount(v)) {
-                    return "Must be ≥ 0.01";
-                  }
+                if (isVariableMonth) {
+                  return variableError(v) ?? amountOverdraft(v)?.message ?? true;
                 }
-                return paidSoFarError(v) ?? amountOverdraft(v)?.message ?? true;
+                if (v === "" || v === undefined) {
+                  // A regular expense is money already spent, so it needs an amount.
+                  return isRegular ? "Enter an amount" : true;
+                }
+                if (!isValidAmount(v)) {
+                  return "Must be ≥ 0.01";
+                }
+                return amountOverdraft(v)?.message ?? true;
               },
             }}
             render={({ field: { value, onChange, onBlur }, fieldState }) => (

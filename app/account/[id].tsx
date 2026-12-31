@@ -8,6 +8,7 @@ import { groupBy, orderBy } from "@/utils/collections";
 import { useAccounts } from "@/context/AccountContext";
 import { useExpenses } from "@/context/ExpenseContext";
 import { usePayFlow } from "@/context/PayFlowContext";
+import { useLoans } from "@/context/LoanContext";
 import { AppText } from "@/components/ui/AppText";
 import { AppLabel } from "@/components/ui/AppLabel";
 import { AppFormHeader } from "@/components/ui/AppFormHeader";
@@ -38,6 +39,7 @@ import { useToday } from "@/utils/useToday";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import { useRevertTransfer } from "@/utils/accounts/useRevertTransfer";
 import { useRevertLoan } from "@/utils/loans/useRevertLoan";
+import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
 import type { SwipeAction } from "@/components/ui/SwipeableRow";
 import {
   ACCOUNT_TYPE_LABEL,
@@ -80,6 +82,7 @@ function ActionButton({ icon, label, onPress, disabled, testID }: {
 export default function AccountDetailScreen() {
   const { id, action } = useLocalSearchParams<{ id: string; action?: "adjust" | "transfer" }>();
   const accounts = useAccounts();
+  const loans = useLoans();
   const { expenses, getUnbilledHold, getInstallmentProgress, installmentLedger } = useExpenses();
   const { monthStatuses } = installmentLedger;
   const refreshControl = useRefreshControl();
@@ -282,6 +285,10 @@ export default function AccountDetailScreen() {
     };
   }
 
+  function loanRouteOf(transaction: AccountTransaction) {
+    return loanIncomeRoute({ transaction, repayments: loans.repayments });
+  }
+
   // Tapping a row opens what it came from: the transfer, the income, the bill or the loan.
   function openHandlerFor(transaction: AccountTransaction): (() => void) | undefined {
     if (isInertRow(transaction)) {
@@ -290,6 +297,10 @@ export default function AccountDetailScreen() {
     const { transferId, loanId, expenseId } = transaction;
     if (transferId && (transaction.kind === "transfer" || transaction.kind === "fee" || transaction.kind === "income")) {
       return () => transferSheetRef.current?.present(transaction);
+    }
+    const route = loanRouteOf(transaction);
+    if (route != null) {
+      return () => router.push(route);
     }
     if (transaction.kind === "income") {
       return () => router.push({ pathname: "/income/add", params: { id: transaction.id } });
@@ -322,6 +333,9 @@ export default function AccountDetailScreen() {
       return { label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: () => revertTransfer(transferId) };
     }
     if (transaction.kind === "income") {
+      if (loanRouteOf(transaction) != null) {
+        return undefined;
+      }
       return deleteAction("Delete income?", "This removes it and updates the account balance.", () =>
         accounts.deleteIncome(transaction.id)
       );

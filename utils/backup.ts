@@ -1,6 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { pickDocument, shareFile } from '@/utils/systemScreens';
-import { uniqBy } from '@/utils/collections';
 
 import { getAll as getAllExpenses, insertWithId as insertExpenseWithId } from '@/db/expenses';
 import { getAll as getAllCategories, insertCategory } from '@/db/categories';
@@ -9,9 +8,8 @@ import {
   getAll as getAllTransactions,
   getPaymentMonthKeys,
   insertWithId as insertTransactionWithId,
-  paymentMonthKey,
 } from '@/db/accountTransactions';
-import { getAll as getAllMonths, insertOrIgnore as insertMonth } from '@/db/expenseMonths';
+import { getAll as getAllMonths, getMonthKeys, insertOrIgnore as insertMonth } from '@/db/expenseMonths';
 import { getAll as getAllCardBills, insertOrIgnore as insertCardBill } from '@/db/cardBills';
 import { getAll as getAllLoans, insertWithId as insertLoanWithId } from '@/db/loans';
 import { getAll as getAllTransferTemplates, insertOrIgnore as insertTransferTemplate } from '@/db/transferTemplates';
@@ -19,78 +17,19 @@ import { getPreference, setPreference } from '@/db/preferences';
 import { backfillHistory, getDB } from '@/db/schema';
 import { withWriteTransaction } from '@/db/withWriteTransaction';
 import { CASH_ACCOUNT_ID } from '@/constants/accounts';
-import { MIN_PLAN_MONTHS } from '@/utils/expenses/installments/planMonthBounds';
+import { BACKUP_PREFERENCE_KEYS, BACKUP_VERSION } from '@/constants/backup';
 import { PREF_LAST_BACKUP_AT } from '@/constants/preferences';
 import { LOGO_DIR } from '@/utils/accountLogo/logoDir';
 import { resolveAccountLogo } from '@/utils/accountLogo/resolveAccountLogo';
 import { newLoanPhotoPath } from '@/utils/loanPhotos/newLoanPhotoPath';
 import { resolveLoanPhoto } from '@/utils/loanPhotos/resolveLoanPhoto';
-import {
-  TRANSACTION_KIND_LABEL,
-  LOAN_INTEREST_TYPE_LABEL,
-  type Account,
-  type AccountTransaction,
-  type CardBillOverride,
-  type Expense,
-  type Loan,
-  type MonthStatus,
-  type TransferTemplate,
-} from '@/types';
-
-const BACKUP_VERSION = 13;
-
-// The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
-const BACKUP_PREFERENCE_KEYS = [
-  'user_name',
-  'reminderTime',
-  'notificationsEnabled',
-  'homeCollapsedBands',
-  'accountsGroupByBank',
-  'borrowerLoanSort',
-];
-
-const NOT_A_BACKUP = "This file isn't a Recur backup.";
-const NEWER_BACKUP = 'This backup was made by a newer version of Recur. Update the app and try again.';
-const DAMAGED_BACKUP = 'This backup is damaged or incomplete.';
-
-interface BackupLogo {
-  accountId: string;
-  filename: string;
-  data: string; // base64 file contents
-}
-
-interface BackupLoanPhoto {
-  loanId: string;
-  filename: string;
-  data: string; // base64 file contents
-}
-
-interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
-  exportedAt: string;
-  expenses: Expense[];
-  categories: string[];
-  incomeCategories?: string[];
-  accounts?: Account[];
-  transactions?: AccountTransaction[];
-  months?: MonthStatus[];
-  cardBills?: CardBillOverride[];
-  loans?: Loan[];
-  transferTemplates?: TransferTemplate[];
-  preferences?: Record<string, string>;
-  logos?: BackupLogo[];
-  loanPhotos?: BackupLoanPhoto[];
-}
-
-type BackupContents = Required<Omit<BackupFile, 'version' | 'exportedAt'>>;
-
-type TBackupTransaction = Omit<AccountTransaction, 'reversesId' | 'repaymentId' | 'isStatementAware'> & {
-  reversesId?: string | null;
-  repaymentId?: string | null;
-  isStatementAware?: boolean | null;
-};
-
-type TBackupLoan = Omit<Loan, 'revertedAt' | 'photos'> & { revertedAt?: string | null; photos?: string[] };
+import { applyRestoredLogos } from '@/utils/backup/applyRestoredLogos';
+import { isString } from '@/utils/backup/guards';
+import { parseBackup } from '@/utils/backup/parseBackup';
+import { planBillMonthRestore } from '@/utils/backup/planBillMonthRestore';
+import { selectLogosToRestore } from '@/utils/backup/selectLogosToRestore';
+import type { Account, Loan } from '@/types';
+import type { BackupAccount, BackupFile, BackupLoanPhoto, BackupLogo } from '@/utils/backup/types';
 
 export interface ImportSummary {
   added: {
@@ -109,236 +48,6 @@ export interface ImportSummary {
 }
 
 type TRestoredRowKind = 'expenses' | 'accounts' | 'loans' | 'transactions' | 'months' | 'cardBills' | 'transferTemplates';
-
-const REQUIRED_EXPENSE_FIELDS: (keyof Expense)[] = [
-  'id',
-  'name',
-  'category',
-  'dueDay',
-  'recurrence',
-  'status',
-  'createdAt',
-];
-
-// 'weekly' is accepted from older backups; backfillHistory turns it into 'monthly'.
-const RECURRENCES = ['weekly', 'monthly', 'yearly', 'one-off'];
-
-const ACCOUNT_TYPES = ['debit', 'credit', 'cash'];
-const TRANSACTION_KINDS = Object.keys(TRANSACTION_KIND_LABEL);
-const LOAN_INTEREST_TYPES = Object.keys(LOAN_INTEREST_TYPE_LABEL);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === 'string';
-}
-
-function isOptionalString(value: unknown): value is string | null | undefined {
-  return value === undefined || value === null || typeof value === 'string';
-}
-
-function isOptionalBoolean(value: unknown): value is boolean | null | undefined {
-  return value === undefined || value === null || typeof value === 'boolean';
-}
-
-function isArrayOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
-  return Array.isArray(value) && value.every(isItem);
-}
-
-function isValidExpense(value: unknown): value is Expense {
-  return (
-    isRecord(value) &&
-    REQUIRED_EXPENSE_FIELDS.every((field) => value[field] !== undefined && value[field] !== null) &&
-    typeof value.recurrence === 'string' &&
-    RECURRENCES.includes(value.recurrence) &&
-    // No upper bound: the v13 format shipped without one, so a file that restored then still restores.
-    (value.installmentMonths == null ||
-      (typeof value.installmentMonths === 'number' && Number.isSafeInteger(value.installmentMonths) && value.installmentMonths >= MIN_PLAN_MONTHS)) &&
-    (value.installmentTotal == null ||
-      (typeof value.installmentTotal === 'number' && Number.isFinite(value.installmentTotal) && value.installmentTotal > 0))
-  );
-}
-
-function isValidAccount(value: unknown): value is Account {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.type === 'string' &&
-    ACCOUNT_TYPES.includes(value.type) &&
-    typeof value.createdAt === 'string'
-  );
-}
-
-function isValidTransaction(value: unknown): value is TBackupTransaction {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.accountId === 'string' &&
-    typeof value.kind === 'string' &&
-    TRANSACTION_KINDS.includes(value.kind) &&
-    typeof value.amount === 'number' &&
-    typeof value.createdAt === 'string' &&
-    isOptionalString(value.reversesId) &&
-    isOptionalString(value.repaymentId) &&
-    isOptionalBoolean(value.isStatementAware) &&
-    (value.kind === 'reversal') === (typeof value.reversesId === 'string')
-  );
-}
-
-function isValidLoan(value: unknown): value is TBackupLoan {
-  if (
-    !isRecord(value) ||
-    typeof value.id !== 'string' ||
-    typeof value.borrower !== 'string' ||
-    (typeof value.accountId !== 'string' && value.accountId !== null) ||
-    typeof value.lentAt !== 'string' ||
-    typeof value.createdAt !== 'string' ||
-    typeof value.principal !== 'number' ||
-    !isOptionalString(value.revertedAt) ||
-    (value.photos !== undefined && !isArrayOf(value.photos, isString)) ||
-    !isRecord(value.interest) ||
-    typeof value.interest.type !== 'string' ||
-    !LOAN_INTEREST_TYPES.includes(value.interest.type)
-  ) {
-    return false;
-  }
-  const { type } = value.interest;
-  if (type === 'fixed') {
-    return typeof value.interest.amount === 'number';
-  }
-  if (type === 'none') {
-    return true;
-  }
-  return typeof value.interest.rate === 'number';
-}
-
-function isValidMonth(value: unknown): value is MonthStatus {
-  return (
-    isRecord(value) &&
-    typeof value.expenseId === 'string' &&
-    typeof value.year === 'number' &&
-    typeof value.month === 'number' &&
-    (value.status === 'paid' || value.status === 'unpaid')
-  );
-}
-
-function isValidCardBill(value: unknown): value is CardBillOverride {
-  return (
-    isRecord(value) &&
-    typeof value.accountId === 'string' &&
-    typeof value.year === 'number' &&
-    typeof value.month === 'number' &&
-    typeof value.amount === 'number'
-  );
-}
-
-function isValidTransferTemplate(value: unknown): value is TransferTemplate {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.fromId === 'string' &&
-    typeof value.toId === 'string' &&
-    typeof value.amount === 'number' &&
-    typeof value.fee === 'number' &&
-    typeof value.income === 'number' &&
-    (typeof value.incomeAccountId === 'string' || value.incomeAccountId === null) &&
-    (typeof value.note === 'string' || value.note === null) &&
-    typeof value.createdAt === 'string'
-  );
-}
-
-function isValidPreferences(value: unknown): value is Record<string, string> {
-  return isRecord(value) && !Array.isArray(value) && Object.values(value).every(isString);
-}
-
-function isValidLogo(value: unknown): value is BackupLogo {
-  return (
-    isRecord(value) &&
-    typeof value.accountId === 'string' &&
-    typeof value.filename === 'string' &&
-    typeof value.data === 'string'
-  );
-}
-
-function isValidLoanPhoto(value: unknown): value is BackupLoanPhoto {
-  return (
-    isRecord(value) &&
-    typeof value.loanId === 'string' &&
-    typeof value.filename === 'string' &&
-    typeof value.data === 'string'
-  );
-}
-
-function parseBackup(content: string): BackupContents {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    throw new Error(NOT_A_BACKUP);
-  }
-  if (!isRecord(parsed) || Array.isArray(parsed)) {
-    throw new Error(NOT_A_BACKUP);
-  }
-  const { version } = parsed;
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
-    throw new Error(NOT_A_BACKUP);
-  }
-  if (version > BACKUP_VERSION) {
-    throw new Error(NEWER_BACKUP);
-  }
-
-  const { expenses, categories } = parsed;
-  const incomeCategories = parsed.incomeCategories ?? [];
-  const accounts = parsed.accounts ?? [];
-  const transactions = parsed.transactions ?? [];
-  const loans = parsed.loans ?? [];
-  const months = parsed.months ?? [];
-  const cardBills = parsed.cardBills ?? [];
-  const transferTemplates = parsed.transferTemplates ?? [];
-  const preferences = parsed.preferences ?? {};
-  const logos = parsed.logos ?? [];
-  const loanPhotos = parsed.loanPhotos ?? [];
-  if (
-    !isArrayOf(expenses, isValidExpense) ||
-    !Array.isArray(categories) ||
-    !Array.isArray(incomeCategories) ||
-    !isArrayOf(accounts, isValidAccount) ||
-    !isArrayOf(transactions, isValidTransaction) ||
-    !isArrayOf(loans, isValidLoan) ||
-    !isArrayOf(months, isValidMonth) ||
-    !isArrayOf(cardBills, isValidCardBill) ||
-    !isArrayOf(transferTemplates, isValidTransferTemplate) ||
-    !isValidPreferences(preferences) ||
-    !isArrayOf(logos, isValidLogo) ||
-    !isArrayOf(loanPhotos, isValidLoanPhoto)
-  ) {
-    throw new Error(DAMAGED_BACKUP);
-  }
-
-  return {
-    expenses: expenses.map((e) => ({ ...e, installmentMonths: e.installmentMonths ?? null, installmentTotal: e.installmentTotal ?? null })),
-    categories: categories.filter(isString),
-    incomeCategories: incomeCategories.filter(isString),
-    accounts,
-    transactions: transactions.map((transaction) => ({
-      ...transaction,
-      reversesId: transaction.reversesId ?? null,
-      repaymentId: transaction.repaymentId ?? null,
-      isStatementAware: transaction.isStatementAware ?? false,
-    })),
-    loans: loans.map((loan) => ({ ...loan, revertedAt: loan.revertedAt ?? null, photos: loan.photos ?? [] })),
-    months,
-    cardBills,
-    transferTemplates,
-    preferences,
-    logos,
-    loanPhotos,
-  };
-}
 
 async function readPreferences(): Promise<Record<string, string>> {
   const preferences: Record<string, string> = {};
@@ -378,22 +87,16 @@ function logoExtension(filename: string): string {
 // first, under a fresh name. Every path goes into `written` before it is written, so a failed import can delete
 // them all again.
 async function restoreLogos(
-  accounts: Account[],
-  logos: BackupLogo[],
-  existingAccountIds: Set<string>,
+  accounts: readonly BackupAccount[],
+  logos: readonly BackupLogo[],
+  existingAccountIds: ReadonlySet<string>,
   written: string[],
-): Promise<Account[]> {
-  const newAccountIds = new Set(accounts.map((a) => a.id).filter((id) => !existingAccountIds.has(id)));
-  const pending = uniqBy(
-    logos.filter((logo) => newAccountIds.has(logo.accountId)),
-    'accountId',
-  );
-  if (pending.length === 0) {
-    return accounts;
-  }
-
-  await FileSystem.makeDirectoryAsync(LOGO_DIR, { intermediates: true });
+): Promise<BackupAccount[]> {
+  const pending = selectLogosToRestore(accounts, logos, existingAccountIds);
   const logoUris = new Map<string, string>();
+  if (pending.length > 0) {
+    await FileSystem.makeDirectoryAsync(LOGO_DIR, { intermediates: true });
+  }
   for (const logo of pending) {
     const filename = `${Date.now()}-${Math.random().toString(36).slice(2)}.${logoExtension(logo.filename)}`;
     const path = `${LOGO_DIR}${filename}`;
@@ -401,10 +104,7 @@ async function restoreLogos(
     await FileSystem.writeAsStringAsync(path, logo.data, { encoding: FileSystem.EncodingType.Base64 });
     logoUris.set(logo.accountId, filename);
   }
-  return accounts.map((account) => {
-    const logoUri = logoUris.get(account.id);
-    return logoUri ? { ...account, logoUri } : account;
-  });
+  return applyRestoredLogos(accounts, existingAccountIds, logoUris);
 }
 
 async function readLoanPhotos(loans: Loan[]): Promise<BackupLoanPhoto[]> {
@@ -508,7 +208,8 @@ export async function exportBackup(): Promise<void> {
 }
 
 // Merges a backup into this device, all or nothing: every row goes in through one transaction, and anything
-// that throws rolls it back and deletes the logos and loan photos it wrote. Rows already here are kept as they are.
+// that throws rolls it back and deletes the logos and loan photos it wrote. Rows already here are kept as they are,
+// and a bill-month the device already holds keeps its own month row and payments (see the payments/months block).
 export async function importBackup(): Promise<ImportSummary | null> {
   const result = await pickDocument({
     type: 'application/json',
@@ -519,7 +220,8 @@ export async function importBackup(): Promise<ImportSummary | null> {
     return null;
   }
 
-  const backup = parseBackup(await FileSystem.readAsStringAsync(result.assets[0].uri));
+  const content = await FileSystem.readAsStringAsync(result.assets[0].uri);
+  const backup = parseBackup(content);
 
   const [existingExpenses, existingCategories, existingIncomeCategories, existingAccounts, existingTemplates, existingLoans] =
     await Promise.all([
@@ -537,6 +239,8 @@ export async function importBackup(): Promise<ImportSummary | null> {
   const existingAccountIds = new Set(existingAccounts.map((a) => a.id));
   const knownAccountIds = new Set([...existingAccountIds, ...backup.accounts.map((a) => a.id)]);
   const knownExpenseIds = new Set([...existingExpenses.map((e) => e.id), ...backup.expenses.map((e) => e.id)]);
+  // Read before the import: a stale entry can only make a backup payment skip, never deduct extra.
+  const localExpenseIds = new Set(existingExpenses.map((e) => e.id));
 
   const summary: ImportSummary = {
     added: {
@@ -585,16 +289,32 @@ export async function importBackup(): Promise<ImportSummary | null> {
       for (const loan of loans) {
         tally(summary, 'loans', await insertLoanWithId(loan, txn));
       }
-      // A month's payments restore as one set, and only when this device has none for that month: adding them next
-      // to a local payment would pay the month twice.
-      const paymentMonths = await getPaymentMonthKeys(txn);
-      const insertedIds = new Set<string>();
-      for (const transaction of backup.transactions.filter((t) => t.kind !== 'reversal')) {
+      // The device keeps its own state per bill-month: a backup month row is skipped only when the device has a month
+      // row for it; a backup payment is skipped when the device has a month row or a live payment for it, or when its
+      // expense is already here and the backup month row isn't coming with it (a one-off already here never takes
+      // backup payments). A part-paid month is never topped up and a local payment is never overwritten. A bill-month
+      // the device doesn't hold comes in whole: all its payments, the reversals of the ones inserted, and its month row.
+      const localMonthKeys = await getMonthKeys(txn);
+      const localPaymentKeys = await getPaymentMonthKeys(txn);
+      const plan = planBillMonthRestore({
+        transactions: backup.transactions,
+        months: backup.months,
+        localMonthKeys,
+        localPaymentKeys,
+        localExpenseIds,
+      });
+      // Counted as already here even when the device never held that payment row (its bill is here): cosmetic only.
+      for (const transaction of plan.skippedTransactions) {
         if (knownAccountIds.has(transaction.accountId)) {
-          const hasLocalPayment =
-            transaction.kind === 'payment' &&
-            paymentMonths.has(paymentMonthKey(transaction.expenseId, transaction.cycleYear, transaction.cycleMonth));
-          const changes = hasLocalPayment ? 0 : await insertTransactionWithId(transaction, txn);
+          tally(summary, 'transactions', 0);
+        } else {
+          summary.unlinked++;
+        }
+      }
+      const insertedIds = new Set<string>();
+      for (const transaction of plan.transactions.filter((t) => t.kind !== 'reversal')) {
+        if (knownAccountIds.has(transaction.accountId)) {
+          const changes = await insertTransactionWithId(transaction, txn);
           if (changes > 0) {
             insertedIds.add(transaction.id);
           }
@@ -605,7 +325,7 @@ export async function importBackup(): Promise<ImportSummary | null> {
       }
       // A reversal restores only with the original this import just added, after all of them (it can be dated
       // earlier): an original already on this device keeps its own history.
-      for (const reversal of backup.transactions.filter((t) => t.kind === 'reversal')) {
+      for (const reversal of plan.transactions.filter((t) => t.kind === 'reversal')) {
         if (knownAccountIds.has(reversal.accountId)) {
           const isOriginalInserted = reversal.reversesId != null && insertedIds.has(reversal.reversesId);
           const changes = isOriginalInserted ? await insertTransactionWithId(reversal, txn) : 0;
@@ -614,7 +334,14 @@ export async function importBackup(): Promise<ImportSummary | null> {
           summary.unlinked++;
         }
       }
-      for (const month of backup.months) {
+      for (const month of plan.skippedMonths) {
+        if (knownExpenseIds.has(month.expenseId)) {
+          tally(summary, 'months', 0);
+        } else {
+          summary.unlinked++;
+        }
+      }
+      for (const month of plan.months) {
         if (knownExpenseIds.has(month.expenseId)) {
           tally(summary, 'months', await insertMonth(month, txn));
         } else {

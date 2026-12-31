@@ -2180,7 +2180,7 @@ const END1 = await endedFrom(s1);
   const exported = [...globalThis.__recurFiles.keys()].filter((uri) => uri.startsWith("file:///recur-cache/recur-backup-"));
   check("db-6.3 exportBackup wrote one file", exported.length, 1);
   const backup = JSON.parse(globalThis.__recurFiles.get(exported[0]));
-  const versionInSource = Number(readFileSync(new URL("utils/backup.ts", root), "utf8").match(/const BACKUP_VERSION = (\d+);/)?.[1]);
+  const versionInSource = Number(readFileSync(new URL("constants/backup.ts", root), "utf8").match(/BACKUP_VERSION = (\d+);/)?.[1]);
   check("db-6.3 BACKUP_VERSION === 13", versionInSource, 13);
   check("db-6.3 backup version === BACKUP_VERSION", backup.version, versionInSource);
   check("db-6.3 backup has an expenses array", Array.isArray(backup.expenses) && backup.expenses.length === written.length, true);

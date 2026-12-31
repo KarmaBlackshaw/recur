@@ -46,6 +46,8 @@ import {
   type InstallmentCycle,
   type InstallmentLedger,
 } from "@/utils/expenses/installments/installmentSchedule";
+import { monthPaidAtOf } from "@/utils/expenses/monthPaidAtOf";
+import { variableMonthEdit } from "@/utils/expenses/variableMonthEdit";
 
 interface State {
   expenses: Expense[];
@@ -235,10 +237,6 @@ function paymentInputOf(txn: AccountTransaction, expense: Pick<Expense, "name" |
 
 function paidSum(txns: AccountTransaction[]): number {
   return round(sumBy(txns, (t) => Math.abs(t.amount)), 2);
-}
-
-function latestDate(dates: string[]): string {
-  return dates.reduce((latest, date) => (dayjs(date).isAfter(latest) ? date : latest));
 }
 
 function parseCollapsedBands(raw: string | null): HomeBandSlot[] {
@@ -636,36 +634,29 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     },
   ];
 
-  // Throws before anything is written when the month's new amount is below what's already paid toward it.
+  // Throws before anything is written when the month's new amount is below what's already paid toward it,
+  // or clears a paid month's amount (which would delete its payment).
   const variableMonthPayments = (
     id: string,
     fields: Pick<Expense, "name" | "category">,
     { year, month, amount }: { year: number; month: number; amount: number | null }
   ): PaymentInput[] | undefined => {
     const rows = accounts.getPayments(id, year, month);
-    if (state.monthStatuses[monthKey(id, year, month)] !== "paid") {
-      const paid = paidSum(rows);
-      if (rows.length > 0 && amount != null && amount < paid) {
-        throw new BillPaymentError(`Already paid ${formatAmount(paid)} this month.`);
-      }
-      return undefined;
+    const edit = variableMonthEdit({
+      isPaid: state.monthStatuses[monthKey(id, year, month)] === "paid",
+      payments: rows.map((t) => Math.abs(t.amount)),
+      amount,
+    });
+    if (edit.kind === "reject") {
+      throw new BillPaymentError(edit.message);
     }
     const settling = rows[rows.length - 1];
-    if (!settling) {
+    if (edit.kind === "keep" || !settling) {
       return undefined;
     }
-    const others = rows.slice(0, -1);
-    let settlingAmount = amount;
-    if (others.length > 0) {
-      const othersPaid = paidSum(others);
-      settlingAmount = round((amount ?? 0) - othersPaid, 2);
-      if (settlingAmount <= 0) {
-        throw new BillPaymentError(`Already paid ${formatAmount(othersPaid)} this month.`);
-      }
-    }
     return [
-      ...others.map((t) => paymentInputOf(t, fields)),
-      { accountId: settling.accountId, amount: settlingAmount, note: paymentNote(fields), createdAt: settling.createdAt },
+      ...rows.slice(0, -1).map((t) => paymentInputOf(t, fields)),
+      { accountId: settling.accountId, amount: edit.settlingAmount, note: paymentNote(fields), createdAt: settling.createdAt },
     ];
   };
 
@@ -742,12 +733,13 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       const card = planCard(expense);
       const paidAt = details.paidAt ?? (card ? installmentChargeAt(card, year, month, new Date()) : new Date().toISOString());
       const cost = progress.paid === 0 && amount == null ? null : round(progress.paid + (amount ?? 0), 2);
+      const payments = withNewPayment(expense, year, month, amount, { paidAt, accountId: details.accountId });
       return writeMonthPayments(
         expense,
         year,
         month,
-        { status: "paid", amount: cost, paidAt },
-        withNewPayment(expense, year, month, amount, { paidAt, accountId: details.accountId })
+        { status: "paid", amount: cost, paidAt: monthPaidAtOf({ paidAt, payments }) },
+        payments
       );
     }
   );
@@ -800,15 +792,15 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
         }
         return writeMonthPayments(expense, year, month, previous, payments);
       }
-      const isSettlingRow = rows[rows.length - 1]?.id === paymentId;
-      const paidAt = isSettlingRow
-        ? latestDate([details.paidAt, ...others.map((t) => t.createdAt)])
-        : latestDate(previous.paidAt != null ? [previous.paidAt, details.paidAt] : [details.paidAt]);
       return writeMonthPayments(
         expense,
         year,
         month,
-        { status: "paid", amount: round(paidSum(others) + details.amount, 2), paidAt },
+        {
+          status: "paid",
+          amount: round(paidSum(others) + details.amount, 2),
+          paidAt: monthPaidAtOf({ paidAt: details.paidAt, payments }),
+        },
         payments
       );
     }

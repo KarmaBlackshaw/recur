@@ -1,5 +1,6 @@
 import type { Expense, Status } from "@/types";
 import type { GetPayments } from "@/utils/accounts/paymentLookup";
+import { installmentMonthAmount } from "@/utils/expenses/installments/installmentMonthAmount";
 import { monthKey } from "@/utils/monthKey";
 
 export interface MonthLedger {
@@ -26,5 +27,5 @@ export function displayAmountOf(
   if (stored != null && (monthStatuses[k] === "paid" || getPayments(expense.id, year, month).length > 0)) {
     return stored;
   }
-  return expense.amount;
+  return installmentMonthAmount(expense, year, month) ?? expense.amount;
 }

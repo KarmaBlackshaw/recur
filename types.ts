@@ -37,7 +37,14 @@ export interface Expense {
   endYear?: number | null;   // recurring end anchor — year. NULL = open-ended. Always null for one-off.
   endMonth?: number | null;  // 0-based month. NULL = open-ended.
   accountId?: string | null;
+  installmentMonths?: number | null; // integer >= 2 on an installment plan, else null
+  installmentTotal?: number | null;  // the plan's total (> 0) on an installment plan, else null
 }
+
+export type InstallmentPlan = Pick<
+  Expense,
+  'recurrence' | 'installmentMonths' | 'installmentTotal' | 'startYear' | 'startMonth' | 'endYear' | 'endMonth'
+>;
 
 export interface ExpenseFormValues {
   amount: string;

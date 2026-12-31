@@ -15,7 +15,7 @@ import { round } from "@/utils/round";
 import { formatAmount } from "@/utils/formatAmount";
 import dayjs from "dayjs";
 import type { AccountTransaction, Expense, Status, MonthStatus, HomeBandSlot } from "@/types";
-import { getAll as getAllExpenses, newExpense } from "@/db/expenses";
+import { getAll as getAllExpenses, newExpense, planFieldsForUpdate } from "@/db/expenses";
 import { getPreference, setPreference } from "@/db/preferences";
 import { getAll as getAllMonths } from "@/db/expenseMonths";
 import { editExpense, insertExpense, removeExpense, setMonthState, type TMonthAmount } from "@/db/expenseWrites";
@@ -26,8 +26,10 @@ import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
 import { billProgress, canPayPart, type BillProgress } from "@/utils/expenses/billProgress";
 import { billProgressOf } from "@/utils/expenses/billProgressOf";
 import { displayAmountOf, type MonthLedger } from "@/utils/expenses/displayAmountOf";
+import { unbilledInstallmentHolds } from "@/utils/expenses/installments/unbilledInstallmentHolds";
 import { monthMaps } from "@/utils/expenses/monthMaps";
 import { monthStatusOf } from "@/utils/expenses/monthStatusOf";
+import { payMonthAmount } from "@/utils/expenses/payMonthAmount";
 import { BillPaymentError } from "@/utils/expenses/BillPaymentError";
 
 interface State {
@@ -153,6 +155,8 @@ interface ExpenseContextValue {
   getBillProgress: (expense: Expense, year: number, month: number) => BillProgress;
   resolveAmount: (expense: Expense, year: number, month: number) => number;
   getMonthPaidAt: (id: string, year: number, month: number) => string | null;
+  // What a card's installment plans still have to bill. Lowers the card's available credit, never its balance.
+  getUnbilledHold: (accountId: string) => number;
   // Recurring months only. All throw when the write fails (the month is left as it was).
   payMonth: (id: string, year: number, month: number, details?: PayDetails) => Promise<UndoMonth>;
   payPart: (id: string, year: number, month: number, details: PayDetails & { amount: number }) => Promise<UndoMonth>;
@@ -317,7 +321,7 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       }
       const { change, removedIds } = await accounts.prepareLedger(plan);
       const inserted = await editExpense(id, fields, { monthAmount, ledger: change });
-      dispatch({ type: "UPDATE", payload: { ...existing, ...fields } });
+      dispatch({ type: "UPDATE", payload: { ...existing, ...fields, ...planFieldsForUpdate(existing, fields) } });
       if (monthAmount) {
         dispatch({ type: "SET_MONTH_AMOUNT", payload: { expenseId: id, ...monthAmount } });
       }
@@ -343,6 +347,13 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     () => ({ monthStatuses: state.monthStatuses, monthAmounts: state.monthAmounts, getPayments: accounts.getPayments }),
     [state.monthStatuses, state.monthAmounts, accounts.getPayments]
   );
+
+  const unbilledHolds = useMemo(
+    () => unbilledInstallmentHolds({ expenses: state.expenses, ...monthLedger }),
+    [state.expenses, monthLedger]
+  );
+
+  const getUnbilledHold = useCallback((accountId: string): number => unbilledHolds[accountId] ?? 0, [unbilledHolds]);
 
   const getDisplayAmount = useCallback(
     (expense: Expense, year: number, month: number): number | null => displayAmountOf(expense, year, month, monthLedger),
@@ -577,18 +588,8 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
   const payMonth = useMemoizedFn(
     async (id: string, year: number, month: number, details: PayDetails = {}): Promise<UndoMonth> => {
       const expense = recurringExpense(id);
-      const previous = monthStateOf(id, year, month);
       const progress = getBillProgress(expense, year, month);
-      // Variable months keep their own amount. A fixed expense's paid month records what it cost, so a later
-      // edit doesn't rewrite paid history.
-      const amount =
-        details.amount !== undefined
-          ? details.amount
-          : progress.paid > 0 && progress.left != null
-            ? progress.left
-            : expense.isVariable
-              ? previous.amount
-              : expense.amount;
+      const amount = payMonthAmount(progress, details.amount);
       const paidAt = details.paidAt ?? new Date().toISOString();
       const cost = progress.paid === 0 && amount == null ? null : round(progress.paid + (amount ?? 0), 2);
       return writeMonthPayments(
@@ -726,6 +727,7 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       getDisplayAmount,
       getBillProgress,
       resolveAmount,
+      getUnbilledHold,
       getMonthPaidAt,
       payMonth,
       payPart,
@@ -746,6 +748,7 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       getDisplayAmount,
       getBillProgress,
       resolveAmount,
+      getUnbilledHold,
       getMonthPaidAt,
     ]
   );

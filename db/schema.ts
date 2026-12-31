@@ -200,6 +200,16 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
     await db.execAsync("ALTER TABLE expenses ADD COLUMN start_month INTEGER");
   }
 
+  // Migration: add installment_months / installment_total to expenses (card installment plans; NULL = not a plan).
+  // One guard per column so an app killed between the two ALTERs still adds the second on the next launch.
+  const expenseInstallmentCols = await db.getAllAsync<{ name: string }>("PRAGMA table_info(expenses)");
+  if (!expenseInstallmentCols.some((c) => c.name === "installment_months")) {
+    await db.execAsync("ALTER TABLE expenses ADD COLUMN installment_months INTEGER");
+  }
+  if (!expenseInstallmentCols.some((c) => c.name === "installment_total")) {
+    await db.execAsync("ALTER TABLE expenses ADD COLUMN installment_total REAL");
+  }
+
   // Migration: add last_used_at to categories (recency-based picker sort).
   // NULL = never used; backfilled from existing expense history (most recent use per category).
   const catLastUsedMigrated = await db.getFirstAsync<{ value: string }>(

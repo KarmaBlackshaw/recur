@@ -1,7 +1,7 @@
 import dayjs from "dayjs";
 import { billForPurchase } from "@/utils/cardBills";
+import { availableCreditFor } from "@/utils/accounts/availableCreditFor";
 import { orderBy } from "@/utils/collections";
-import { round } from "@/utils/round";
 import type { Account } from "@/types";
 
 export type CardSuggestion = { account: Account; dueDate: Date; days: number };
@@ -12,10 +12,12 @@ export type CardSuggestion = { account: Account; dueDate: Date; days: number };
 export function suggestCard({
   accounts,
   getBalance,
+  getUnbilledHold = () => 0,
   today,
 }: {
   accounts: Account[];
   getBalance: (accountId: string) => number;
+  getUnbilledHold?: (accountId: string) => number;
   today: Date;
 }): CardSuggestion | null {
   const day = dayjs(today).startOf("day");
@@ -25,7 +27,7 @@ export function suggestCard({
       return [];
     }
     const { dueDate } = billForPurchase(statementDay, dueDay, day.toDate());
-    const available = creditLimit == null ? Infinity : round(creditLimit - getBalance(account.id), 2);
+    const available = availableCreditFor(creditLimit, getBalance(account.id), getUnbilledHold(account.id)) ?? Infinity;
     return [{ account, dueDate, days: dayjs(dueDate).diff(day, "day"), available }];
   });
   if (cards.length < 2) {

@@ -36,7 +36,7 @@ import {
   type TransferTemplate,
 } from '@/types';
 
-const BACKUP_VERSION = 12;
+const BACKUP_VERSION = 13;
 
 // The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
 const BACKUP_PREFERENCE_KEYS = [
@@ -65,7 +65,7 @@ interface BackupLoanPhoto {
 }
 
 interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
   exportedAt: string;
   expenses: Expense[];
   categories: string[];
@@ -151,7 +151,11 @@ function isValidExpense(value: unknown): value is Expense {
     isRecord(value) &&
     REQUIRED_EXPENSE_FIELDS.every((field) => value[field] !== undefined && value[field] !== null) &&
     typeof value.recurrence === 'string' &&
-    RECURRENCES.includes(value.recurrence)
+    RECURRENCES.includes(value.recurrence) &&
+    (value.installmentMonths == null ||
+      (typeof value.installmentMonths === 'number' && Number.isSafeInteger(value.installmentMonths) && value.installmentMonths >= 2)) &&
+    (value.installmentTotal == null ||
+      (typeof value.installmentTotal === 'number' && Number.isFinite(value.installmentTotal) && value.installmentTotal > 0))
   );
 }
 
@@ -314,7 +318,7 @@ function parseBackup(content: string): BackupContents {
   }
 
   return {
-    expenses,
+    expenses: expenses.map((e) => ({ ...e, installmentMonths: e.installmentMonths ?? null, installmentTotal: e.installmentTotal ?? null })),
     categories: categories.filter(isString),
     incomeCategories: incomeCategories.filter(isString),
     accounts,

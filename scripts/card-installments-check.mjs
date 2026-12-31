@@ -1,11 +1,13 @@
 // Card installment plans: the month amounts and schedule, and the credit-card invariant that an unbilled month only
 // ever lowers available credit (never the balance, a statement, the open bills or net worth's owed), swept over every
 // lifecycle step, `today` window and ledger shape. Part 6 runs the real schema, db/expenses.ts and a real
-// exportBackup → importBackup round trip against a temp SQLite file (scripts/expo-sqlite-shim.mjs).
+// exportBackup → importBackup round trip against a temp SQLite file (scripts/shims/expo-sqlite.mjs).
 // Spec: docs/research/components/card-installments-p1/installments-check.spec.md. Made-up data only.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import dayjs from "dayjs";
 
 // expo-file-system/legacy and the system screens, stubbed over one in-memory file map: exportBackup writes its JSON
@@ -53,7 +55,7 @@ const root = new URL("../", import.meta.url);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "expo-sqlite") {
-      return nextResolve(new URL("scripts/expo-sqlite-shim.mjs", root).href, context);
+      return nextResolve(new URL("scripts/shims/expo-sqlite.mjs", root).href, context);
     }
     if (specifier === "expo-file-system/legacy") {
       return { url: stubUrl(fileSystemStub), shortCircuit: true };
@@ -73,6 +75,13 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
+// The shared sqlite shim opens its databases in one temp directory, removed on exit.
+const sqliteDirectory = mkdtempSync(join(tmpdir(), "recur-card-installments-"));
+process.on("exit", () => {
+  rmSync(sqliteDirectory, { recursive: true, force: true });
+});
+const { configureSqlite } = await import("./shims/expo-sqlite.mjs");
+configureSqlite({ directory: sqliteDirectory });
 const { installmentAmounts } = await import("../utils/expenses/installments/installmentAmounts.ts");
 const { installmentEndMonth } = await import("../utils/expenses/installments/installmentEndMonth.ts");
 const { installmentCycleIndex } = await import("../utils/expenses/installments/installmentCycleIndex.ts");

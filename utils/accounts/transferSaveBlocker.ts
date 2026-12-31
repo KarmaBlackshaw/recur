@@ -11,7 +11,6 @@ export interface TTransferSaveBlockerInput {
   fee: string;
   income: string;
   canEarnIncome: boolean;
-  overdraftAccountName: string | undefined;
 }
 
 export function transferSaveBlocker(input: TTransferSaveBlockerInput): string | undefined {
@@ -25,7 +24,6 @@ export function transferSaveBlocker(input: TTransferSaveBlockerInput): string | 
     fee,
     income,
     canEarnIncome,
-    overdraftAccountName,
   } = input;
 
   if (archivedAccountName) {
@@ -51,9 +49,6 @@ export function transferSaveBlocker(input: TTransferSaveBlockerInput): string | 
   }
   if (validateTransferAmount(amount) !== true) {
     return "Enter at least ₱0.01 to save";
-  }
-  if (overdraftAccountName) {
-    return `Not enough in ${overdraftAccountName} to save`;
   }
   if (validateOptionalAmount(fee) !== true) {
     return "Fix the transfer fee to save";

@@ -21,9 +21,8 @@ import {
   getAll as getAllTransactions,
   insert as insertTransaction,
   insertMany as insertTransactions,
-  remove as removeTransactions,
-  removeIncome,
   insertCardBillPayment,
+  removeIncome,
   insertReversals,
   removeTransfer,
   replaceTransfer,
@@ -49,6 +48,7 @@ import { CASH_ACCOUNT_ID, DELETED_ACCOUNT } from "@/constants/accounts";
 import { TRANSFER_CATEGORY } from "@/constants/categories";
 import { findOverdraft, type TBalanceChange } from "@/utils/accounts/findOverdraft";
 import { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { overdraftAvailable } from "@/utils/accounts/overdraftAvailable";
 import { buildReversal } from "@/utils/reversals/buildReversal";
 import { inEffectTransactions } from "@/utils/reversals/inEffectTransactions";
 import { withReversals } from "@/utils/reversals/withReversals";
@@ -290,7 +290,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const overdraftError = useMemoizedFn(
     (changes: TBalanceChange[], isReplaced?: (transaction: AccountTransaction) => boolean) => {
       const overdraft = findOverdraft({ accounts: state.accounts, transactions, changes, isReplaced });
-      return overdraft && new OverdraftError(overdraft);
+      return overdraft && new OverdraftError({ ...overdraft, available: overdraftAvailable(overdraft, changes) });
     }
   );
 

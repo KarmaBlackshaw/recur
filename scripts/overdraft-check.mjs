@@ -11,6 +11,7 @@ registerHooks({
   },
 });
 const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { OverdraftError } = await import("../utils/accounts/OverdraftError.ts");
 const { loanOutChanges } = await import("../utils/loans/loanOutChanges.ts");
 
 const accounts = [
@@ -71,5 +72,9 @@ assert.deepEqual(
   { account: accounts[0], shortfall: 200 },
   "unmarking debits the picked account and is overdraft-checked",
 );
+
+const err = new OverdraftError({ account: accounts[0], shortfall: 500, available: 0 });
+assert.equal(err.message, "Not enough in BPI, ₱500.00 short.");
+assert.equal(err.available, 0);
 
 console.log("overdraft-check passed");

@@ -8,8 +8,9 @@ import { useAppForm } from "@/utils/useAppForm";
 import { useUpdateEffect } from "@/utils/useUpdateEffect";
 import { useAccounts } from "@/context/AccountContext";
 import { useTransferTemplates } from "@/context/TransferTemplateContext";
+import { useTransferIn } from "@/context/TransferInContext";
 import { AccountField } from "@/components/AccountField";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { TransferTemplateChips } from "@/components/TransferTemplateChips";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppDateField } from "@/components/ui/AppDateField";
@@ -31,8 +32,9 @@ import { parseOptionalAmount } from "@/utils/accounts/parseOptionalAmount";
 import { validateOptionalAmount } from "@/utils/accounts/validateOptionalAmount";
 import { transferInFromId } from "@/utils/accounts/transferInFromId";
 import { validateTransferAmount } from "@/utils/accounts/validateTransferAmount";
-import { transferIn } from "@/utils/accounts/transferIn";
-import { transferInSource } from "@/utils/accounts/transferInSource";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
+import { sourceBalances } from "@/utils/accounts/sourceBalances";
+import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { transferSaveBlocker } from "@/utils/accounts/transferSaveBlocker";
 import { canSaveTransferTemplate } from "@/utils/accounts/canSaveTransferTemplate";
 import type { Account, AccountTransaction, TransferInput, TransferTemplate } from "@/types";
@@ -78,18 +80,21 @@ function findTransfer(transactions: AccountTransaction[], accounts: Account[], t
 }
 
 export default function TransferScreen() {
-  const { id, accountId, toAccountId, fromAccountId, amount } = useLocalSearchParams<{
+  const { id, accountId, toAccountId, fromAccountId, amount, transferInId } = useLocalSearchParams<{
     id?: string;
     accountId?: string;
     toAccountId?: string;
     fromAccountId?: string;
     amount?: string;
+    transferInId?: string;
   }>();
+  const isTransferIn = toAccountId != null;
   const accounts = useAccounts();
   const isEditing = id != null;
   const parts = id != null ? findTransfer(accounts.transactions, accounts.accounts, id) : null;
   const sources = accounts.activeAccounts.filter((a) => a.type !== "credit");
-  const sourceBalances = sources.map((a) => ({ id: a.id, balance: accounts.getBalance(a.id) }));
+  const sourceList = sourceBalances(accounts.activeAccounts, accounts.getBalance);
+  const transferInCtx = useTransferIn();
   const [isIncomeOpen, setIsIncomeOpen] = useState(parts?.income != null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
@@ -115,7 +120,7 @@ export default function TransferScreen() {
     const account = accounts.accounts.find((a) => a.id === accountId);
     const isSource = account == null || account.type !== "credit";
     const from = toAccountId
-      ? transferInFromId({ toAccountId, fromAccountId, sources: sourceBalances })
+      ? transferInFromId({ toAccountId, fromAccountId, sources: sourceList })
       : isSource ? account?.id ?? sources[0]?.id ?? "" : sources[0]?.id ?? "";
     const to = toAccountId ?? (isSource ? accounts.activeAccounts.find((a) => a.id !== from)?.id ?? "" : account.id);
     return {
@@ -200,16 +205,10 @@ export default function TransferScreen() {
     );
   }
   const overdraft = isSaved ? undefined : amountOverdraft(getValues());
-  const transferInSourceId = overdraft
-    ? transferInSource({
-        overdraftAccountId: overdraft.account.id,
-        shortfall: overdraft.shortfall,
-        fromId,
-        toId,
-        isTransferIn: toAccountId != null,
-        sources: sourceBalances,
-      })
-    : undefined;
+  const flow = useTransferInFlow(
+    [fromId, toId, parts?.from?.accountId, parts?.to?.accountId, parts?.income?.accountId],
+    overdraft?.account.id
+  );
   const saveHint = transferSaveBlocker({
     archivedAccountName: archivedAccount?.name,
     sourceCount: sources.length,
@@ -220,7 +219,6 @@ export default function TransferScreen() {
     fee: feeValue,
     income: incomeText,
     canEarnIncome,
-    overdraftAccountName: overdraft?.account.name,
   });
 
   const onSubmit = handleSubmit(async (data) => {
@@ -239,6 +237,9 @@ export default function TransferScreen() {
         await accounts.updateTransfer(id, input);
       } else {
         await accounts.transfer(input);
+        if (transferInId != null) {
+          transferInCtx.complete(transferInId, { fromAccountId: input.fromId, toAccountId: input.toId, amount: input.amount });
+        }
       }
       setIsSaved(true);
       allowLeave();
@@ -414,16 +415,21 @@ export default function TransferScreen() {
                 onChangeText={onChange}
                 onBlur={onBlur}
                 placeholder="0.00"
-                error={fieldState.isTouched || overdraft ? fieldState.error?.message : undefined}
+                error={overdraftFieldError({
+                  fieldError: fieldState.error?.message,
+                  overdraftMessage: overdraft?.message,
+                  isShown: fieldState.isTouched || overdraft != null,
+                })}
                 testID="transfer-amount-input"
               />
-              {transferInSourceId != null && (
-                <TransferInButton
-                  fieldError={fieldState.error?.message}
-                  overdraft={overdraft}
-                  onPress={(o) => transferIn(o, transferInSourceId)}
-                />
-              )}
+              <ShortfallCallout
+                fieldError={fieldState.error?.message}
+                overdraft={overdraft}
+                surface={overdraft?.account.id === toId ? "receive" : "transfer"}
+                receipt={flow.receipt}
+                transferForm={{ fromId, toId, isTransferIn }}
+                onPress={(o, sourceId) => flow.transferIn(o, sourceId)}
+              />
             </>
           )}
         />
@@ -510,7 +516,7 @@ export default function TransferScreen() {
         <AppButton
           label={submitLabel}
           onPress={onSubmit}
-          disabled={!isValid || saveHint != null}
+          disabled={!isValid || saveHint != null || overdraft != null}
           loading={isSubmitting}
           className="mt-4"
           testID="transfer-submit-button"

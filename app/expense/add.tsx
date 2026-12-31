@@ -26,7 +26,7 @@ import { AppSelectField } from "@/components/ui/AppSelectField";
 import { AppTabs } from "@/components/ui/AppTabs";
 import { AppText } from "@/components/ui/AppText";
 import { AppTextInput } from "@/components/ui/AppTextInput";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { AmountModeField } from "@/components/expenses/AmountModeField";
 import { InstallmentAmountFields } from "@/components/expenses/InstallmentAmountFields";
 import { InstallmentMonthsField } from "@/components/expenses/InstallmentMonthsField";
@@ -37,6 +37,8 @@ import { formatOrdinal, getDueDateForMonth } from "@/utils/dateHelpers";
 import { maybeAskForReminders } from "@/utils/reminderPermission";
 import { parseReminder, toReminderFormValue } from "@/utils/reminders";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
+import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { useDeleteExpense } from "@/utils/useDeleteExpense";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
@@ -109,13 +111,7 @@ export default function AddExpenseScreen() {
     sms?: string; // a bank or e-wallet SMS shared into Recur, read into the form
   }>();
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
-  const {
-    addExpense,
-    updateExpense,
-    expenses,
-    getMonthAmount,
-    getMonthStatus,
-  } = useExpenses();
+  const { addExpense, updateExpense, expenses, getMonthAmount, getMonthStatus } = useExpenses();
   const confirmDelete = useDeleteExpense();
   const navigation = useNavigation();
   const now = new Date();
@@ -232,6 +228,11 @@ export default function AddExpenseScreen() {
     const { isPaid, payments } = editingExpense ? monthPayments(editingExpense) : { isPaid: false, payments: [] };
     return variableAmountFieldError({ value, isPaid, payments });
   }
+
+  // A variable edit checks the account of the latest payment, not the form's account.
+  const latestPayment = editingExpense && !isRegular && isVariableAmount ? monthPayments(editingExpense).latest : undefined;
+  const overdraft = amountOverdraft(amountWatched);
+  const flow = useTransferInFlow([accountIdWatched, latestPayment?.accountId], overdraft?.account.id);
 
   // Ends can't be before this month (or before the plan starts).
   const earliestEnd = dayjs(
@@ -370,7 +371,8 @@ export default function AddExpenseScreen() {
   });
 
   // Names what keeps Save disabled, in the order the fields appear.
-  function describeSaveBlocker(): string {
+  // An overdraft alone gets no hint: the ShortfallCallout above is the one message.
+  function describeSaveBlocker(): string | undefined {
     if (categoryWatched === "") {
       return "Pick a category to save";
     }
@@ -392,6 +394,9 @@ export default function AddExpenseScreen() {
     }
     if (!isRegular && hasEndDateWatched && monthIndex(endDateWatched) < monthIndex(startDateWatched)) {
       return "Pick an end month after the start";
+    }
+    if (overdraft != null) {
+      return undefined;
     }
     return "Fill in the required fields to save";
   }
@@ -536,9 +541,19 @@ export default function AddExpenseScreen() {
                   onChangeText={onChange}
                   onBlur={onBlur}
                   placeholder="0.00"
-                  error={fieldState.isTouched || amountOverdraft(value) ? fieldState.error?.message : undefined}
+                  error={overdraftFieldError({
+                    fieldError: fieldState.error?.message,
+                    overdraftMessage: overdraft?.message,
+                    isShown: fieldState.isTouched || overdraft != null,
+                  })}
                 />
-                <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
+                <ShortfallCallout
+                  fieldError={fieldState.error?.message}
+                  overdraft={overdraft}
+                  surface="spend"
+                  receipt={flow.receipt}
+                  onPress={(o, sourceId) => flow.transferIn(o, sourceId)}
+                />
               </>
             )}
           />
@@ -740,7 +755,7 @@ export default function AddExpenseScreen() {
           accessibilityHint={isValid ? undefined : saveHint}
           className="mt-4"
         />
-        {!isValid && (
+        {!isValid && saveHint && (
           <AppText variant="meta" className="text-center mt-2">{saveHint}</AppText>
         )}
 

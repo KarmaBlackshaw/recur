@@ -5,6 +5,7 @@ import { AppButton } from "@/components/ui/AppButton";
 
 export interface AppConfirmSheetRef {
   ask: () => Promise<boolean>;
+  dismiss: (afterDismiss?: () => void) => void;
 }
 
 interface Props {
@@ -37,6 +38,7 @@ export const AppConfirmSheet = forwardRef<AppConfirmSheetRef, Props>(function Ap
         sheetRef.current?.present();
       });
     },
+    dismiss: (afterDismiss) => sheetRef.current?.dismiss(afterDismiss),
   }));
 
   function confirm() {

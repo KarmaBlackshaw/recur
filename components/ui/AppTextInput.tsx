@@ -1,7 +1,7 @@
 import React, { forwardRef } from "react";
 import { TextInput, TextInputProps, View, type TextInputInstance } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
 import { AppText } from "@/components/ui/AppText";
-import { AppFieldError } from "@/components/ui/AppFieldError";
 import { AppLabel } from "@/components/ui/AppLabel";
 import { BottomSheetTextInput, useBottomSheetInternal } from "@gorhom/bottom-sheet";
 import type { TextInput as GestureTextInput } from "react-native-gesture-handler";
@@ -10,7 +10,7 @@ import { formatAmountInput, sanitizeAmount } from "@/utils/amountInput";
 
 interface AppTextInputProps extends TextInputProps {
   label?: string;
-  error?: string;
+  error?: string | boolean;
   // Helper text under the input; hidden while there is an error.
   caption?: string;
   // A derived value: dimmed text, still editable.
@@ -44,14 +44,21 @@ export const AppTextInput = forwardRef<TextInputInstance, AppTextInputProps>(
           multiline={multiline}
           textAlignVertical={multiline ? "top" : undefined}
           accessibilityLabel={label}
-          accessibilityHint={error}
+          accessibilityHint={typeof error === "string" ? error : undefined}
           keyboardType={isAmount ? "decimal-pad" : undefined}
           {...props}
           value={isAmount && value != null ? formatAmountInput(value) : value}
           onChangeText={isAmount ? (text) => onChangeText?.(sanitizeAmount(text)) : onChangeText}
         />
-        {error ? (
-          <AppFieldError message={error} />
+        {typeof error === "string" && error !== "" ? (
+          <View className="flex-row items-start gap-1.5 mb-1" accessibilityLiveRegion="polite">
+            <View className="mt-[2px]">
+              <Feather name="alert-circle" size={12} color={colors.overdue} />
+            </View>
+            <AppText variant="meta" className="flex-1 text-overdue">
+              {error}
+            </AppText>
+          </View>
         ) : caption ? (
           <AppText variant="caption" className="px-1 mb-2">{caption}</AppText>
         ) : null}

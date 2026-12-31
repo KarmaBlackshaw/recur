@@ -12,6 +12,7 @@ registerHooks({
 });
 const { payBalanceChanges } = await import("../utils/accounts/payBalanceChanges.ts");
 const { resolvePayPaymentId } = await import("../utils/expenses/resolvePayPaymentId.ts");
+const { paySheetHint } = await import("../utils/expenses/paySheetHint.ts");
 const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
 
 const accounts = [
@@ -95,5 +96,39 @@ assert.notEqual(resolve("p1", [], false), "p1", "an edit draft whose payment was
 assert.notEqual(resolve(undefined, ["p9"], true), undefined, "a new draft whose month was paid elsewhere is no longer valid");
 assert.equal(resolve(undefined, [], false), undefined, "a new draft still unpaid restores");
 assert.equal(resolve("p1", ["p1"], true), "p1", "an edit draft still listed restores");
+
+const fullProgress = { bill: 1500, paid: 0, left: 1500 };
+const tbdProgress = { bill: null, paid: 0, left: null };
+assert.equal(
+  paySheetHint({ amount: NaN, progress: tbdProgress, isEditingPayment: false, hasOverdraft: false, accountBalance: 500 }),
+  "Enter an amount to mark it paid",
+);
+assert.equal(
+  paySheetHint({ amount: 1500, progress: fullProgress, isEditingPayment: false, hasOverdraft: true, accountBalance: 500 }),
+  "Enter ₱500.00 or less to pay part now",
+);
+assert.equal(
+  paySheetHint({ amount: 1500, progress: fullProgress, isEditingPayment: false, hasOverdraft: true, accountBalance: 0 }),
+  undefined,
+  "no part-pay hint when account has no funds",
+);
+assert.equal(
+  paySheetHint({ amount: 1600, progress: fullProgress, isEditingPayment: false, hasOverdraft: true, accountBalance: 1500 }),
+  "Enter ₱1,499.99 or less to pay part now",
+  "clamps part-pay cap below what is left on the bill",
+);
+assert.equal(
+  paySheetHint({ amount: 1500, progress: fullProgress, isEditingPayment: false, hasOverdraft: false, accountBalance: 2000 }),
+  "That covers the bill. Lower it to pay part.",
+);
+assert.equal(
+  paySheetHint({ amount: 400, progress: fullProgress, isEditingPayment: false, hasOverdraft: false, accountBalance: 500 }),
+  undefined,
+  "no hint when both buttons are enabled",
+);
+assert.equal(
+  paySheetHint({ amount: 0, progress: null, isEditingPayment: true, hasOverdraft: false, accountBalance: 500 }),
+  "Enter an amount to save",
+);
 
 console.log("pay-overdraft-check passed");

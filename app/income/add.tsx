@@ -7,7 +7,7 @@ import { Controller } from "react-hook-form";
 import { useAppForm } from "@/utils/useAppForm";
 import { CategoryBottomSheet, CategoryBottomSheetRef } from "@/components/CategoryBottomSheet";
 import { AccountPickerSheet, AccountPickerSheetRef } from "@/components/AccountPickerSheet";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
 import { AppButton } from "@/components/ui/AppButton";
@@ -20,6 +20,8 @@ import { AppTextInput } from "@/components/ui/AppTextInput";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
+import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { guessAccount } from "@/utils/sms/guessAccount";
@@ -93,9 +95,6 @@ export default function AddIncomeScreen() {
     defaultValues: toFormValues(editingIncome),
   });
   const { allowLeave } = useDiscardGuard(isDirty);
-  // Names what keeps Save disabled, in the order the fields appear. Category empties when Manage deletes it.
-  const isCategoryBlocking = watch("amount").trim() !== "" && !errors.amount && watch("category") === "";
-  const saveHint = isCategoryBlocking ? CATEGORY_HINT : AMOUNT_HINT;
 
   React.useEffect(() => {
     if (!isLoading) {
@@ -126,6 +125,22 @@ export default function AddIncomeScreen() {
       return undefined;
     }
     return overdraftError([{ accountId: getValues("accountId"), amount: parseFloat(amount) }], (t) => t.id === id);
+  }
+
+  // The edit's old account is part of the overdraft when the income moves or shrinks.
+  const overdraft = amountOverdraft(watch("amount"));
+  const flow = useTransferInFlow([watch("accountId"), editingIncome?.accountId], overdraft?.account.id);
+
+  // Names what keeps Save disabled, in the order the fields appear. Category empties when Manage deletes it.
+  // An overdraft is not an amount to fix: the ShortfallCallout is its only message, so with nothing else blocking
+  // there is no hint and Save stays disabled.
+  const isAmountOk = !errors.amount || errors.amount.message === overdraft?.message;
+  const isCategoryBlocking = watch("amount").trim() !== "" && isAmountOk && watch("category") === "";
+  let saveHint: string | undefined = AMOUNT_HINT;
+  if (isCategoryBlocking) {
+    saveHint = CATEGORY_HINT;
+  } else if (overdraft != null) {
+    saveHint = undefined;
   }
 
   const onSubmit = handleSubmit(async (data) => {
@@ -228,9 +243,19 @@ export default function AddIncomeScreen() {
                 onChangeText={onChange}
                 onBlur={onBlur}
                 placeholder="0.00"
-                error={fieldState.isTouched || amountOverdraft(value) ? fieldState.error?.message : undefined}
+                error={overdraftFieldError({
+                  fieldError: fieldState.error?.message,
+                  overdraftMessage: overdraft?.message,
+                  isShown: fieldState.isTouched || overdraft != null,
+                })}
               />
-              <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
+              <ShortfallCallout
+                fieldError={fieldState.error?.message}
+                overdraft={overdraft}
+                surface="receive"
+                receipt={flow.receipt}
+                onPress={(o, sourceId) => flow.transferIn(o, sourceId)}
+              />
             </>
           )}
         />
@@ -285,7 +310,7 @@ export default function AddIncomeScreen() {
           accessibilityHint={isValid ? undefined : saveHint}
           className="mt-4"
         />
-        {!isValid && (
+        {!isValid && saveHint != null && (
           <AppText variant="meta" className="text-center mt-2">{saveHint}</AppText>
         )}
         {isEditing && (

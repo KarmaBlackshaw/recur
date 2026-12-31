@@ -1,21 +1,19 @@
-// insertCardBillPayment against the app's real schema: `expo-sqlite` resolves to scripts/expo-sqlite-shim.mjs, so the
+// insertCardBillPayment against the app's real schema: `expo-sqlite` resolves to scripts/shims/expo-sqlite.mjs, so the
 // real getDB() builds every table in a temp file and the real getAll()s read the result back. Payment rows mirror
 // AccountContext.buildTransferRows for a card payment, with an unrelated income leg listed first.
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "./shims/register.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const root = new URL("../", import.meta.url);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "expo-sqlite") {
-      return nextResolve(new URL("scripts/expo-sqlite-shim.mjs", root).href, context);
-    }
-    if (specifier.startsWith("@/")) {
-      return nextResolve(new URL(`${specifier.slice(2)}.ts`, root).href, context);
-    }
-    return nextResolve(specifier, context);
-  },
+const directory = mkdtempSync(join(tmpdir(), "recur-card-bill-payment-"));
+process.on("exit", () => {
+  rmSync(directory, { recursive: true, force: true });
 });
+const { configureSqlite } = await import("./shims/expo-sqlite.mjs");
+configureSqlite({ directory });
+
 const { getDB } = await import("../db/schema.ts");
 const { getAll: getAccounts } = await import("../db/accounts.ts");
 const { getAll: getLedger, insertCardBillPayment, emptyTxnFields } = await import("../db/accountTransactions.ts");

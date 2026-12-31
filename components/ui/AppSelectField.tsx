@@ -14,7 +14,7 @@ interface Props {
   icon?: FeatherIconName;
   onPress: () => void;
   caption?: string;
-  error?: string;
+  error?: string | boolean;
   accessibilityLabel?: string;
   accessibilityHint?: string;
 }
@@ -40,7 +40,7 @@ export function AppSelectField({
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel ?? `${label}, ${isEmpty ? placeholder ?? "not set" : value}`}
-        accessibilityHint={error ?? accessibilityHint}
+        accessibilityHint={typeof error === "string" ? error : accessibilityHint}
       >
         <AppText
           variant="body-medium"
@@ -51,10 +51,12 @@ export function AppSelectField({
         </AppText>
         <Feather name={icon} size={16} color={colors.textMuted} />
       </TouchableOpacity>
-      {error ? (
-        <View className="flex-row items-center gap-1.5 mb-1" accessibilityLiveRegion="polite">
-          <Feather name="alert-circle" size={12} color={colors.overdue} />
-          <AppText variant="meta" className="text-overdue">{error}</AppText>
+      {typeof error === "string" && error !== "" ? (
+        <View className="flex-row items-start gap-1.5 mb-1" accessibilityLiveRegion="polite">
+          <View className="mt-[2px]">
+            <Feather name="alert-circle" size={12} color={colors.overdue} />
+          </View>
+          <AppText variant="meta" className="flex-1 text-overdue">{error}</AppText>
         </View>
       ) : caption ? (
         <AppText variant="caption" className="px-1 mb-2">{caption}</AppText>

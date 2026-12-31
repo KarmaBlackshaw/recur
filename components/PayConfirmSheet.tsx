@@ -4,7 +4,7 @@ import Feather from "@expo/vector-icons/Feather";
 import dayjs from "dayjs";
 import type { PayTarget } from "@/components/PaySheet";
 import { AccountLogo } from "@/components/accounts/AccountLogo";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { AppConfirmSheet, type AppConfirmSheetRef } from "@/components/ui/AppConfirmSheet";
 import { AppHeroCard } from "@/components/ui/AppHeroCard";
 import { AppText } from "@/components/ui/AppText";
@@ -14,6 +14,7 @@ import { DELETED_ACCOUNT } from "@/constants/accounts";
 import { DEFAULT_CARD_COLOR } from "@/constants/cardColors";
 import { colors } from "@/constants/theme";
 import type { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { useTransferInReceipt } from "@/utils/accounts/useTransferInFlow";
 import { formatDaysLate, getDueDateForMonth, isOverdueOn } from "@/utils/dateHelpers";
 import type { BillProgress } from "@/utils/expenses/billProgress";
 import { expenseTitle } from "@/utils/expenseHelpers";
@@ -25,10 +26,14 @@ export interface PayConfirmSheetRef {
 }
 
 interface Props {
-  onTransferIn: (target: PayTarget, overdraft: OverdraftError) => void;
+  onTransferIn: (target: PayTarget, overdraft: OverdraftError, sourceId: string) => void;
+  transferInId?: string | null;
 }
 
-export const PayConfirmSheet = forwardRef<PayConfirmSheetRef, Props>(function PayConfirmSheet({ onTransferIn }, ref) {
+export const PayConfirmSheet = forwardRef<PayConfirmSheetRef, Props>(function PayConfirmSheet(
+  { onTransferIn, transferInId },
+  ref
+) {
   const confirmRef = useRef<AppConfirmSheetRef>(null);
   const [target, setTarget] = useState<PayTarget | null>(null);
   const { getBillProgress } = useExpenses();
@@ -46,6 +51,7 @@ export const PayConfirmSheet = forwardRef<PayConfirmSheetRef, Props>(function Pa
   const progress = target ? getBillProgress(target.expense, target.year, target.month) : undefined;
   const check = target && progress ? payConfirmCheck({ expense: target.expense, progress, activeAccounts }) : undefined;
   const overdraft = check?.balance && overdraftError(check.balance.changes, check.balance.isReplaced);
+  const receipt = useTransferInReceipt(transferInId, [check?.accountId], overdraft?.account.id);
 
   function renderBody(payTarget: PayTarget, { paid }: BillProgress, { amount, accountId }: TPayConfirmCheck) {
     const { expense, year, month } = payTarget;
@@ -98,21 +104,13 @@ export const PayConfirmSheet = forwardRef<PayConfirmSheetRef, Props>(function Pa
             </AppText>
           )}
         </AppHeroCard>
-        {overdraft && (
-          <>
-            <View className="flex-row items-center gap-1.5 mt-1 mb-1">
-              <Feather name="alert-circle" size={12} color={colors.overdue} />
-              <AppText variant="meta" className="text-overdue" testID="pay-confirm-overdraft-error">
-                {overdraft.message}
-              </AppText>
-            </View>
-            <TransferInButton
-              fieldError={overdraft.message}
-              overdraft={overdraft}
-              onPress={(pressed) => confirmRef.current?.dismiss(() => onTransferIn(payTarget, pressed))}
-            />
-          </>
-        )}
+        <ShortfallCallout
+          fieldError={overdraft?.message}
+          overdraft={overdraft}
+          surface="confirm"
+          receipt={receipt}
+          onPress={(pressed, sourceId) => confirmRef.current?.dismiss(() => onTransferIn(payTarget, pressed, sourceId))}
+        />
       </>
     );
   }

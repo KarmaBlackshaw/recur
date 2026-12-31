@@ -1,4 +1,4 @@
-import type { TSourceBalance } from "@/utils/accounts/transferInSource";
+import type { TSourceBalance } from "@/utils/accounts/shortfallSource";
 import { maxBy } from "@/utils/collections";
 
 interface TTransferInFromIdInput {

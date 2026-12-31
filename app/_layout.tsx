@@ -18,6 +18,7 @@ import { LoanProvider } from "@/context/LoanContext";
 import { TransferTemplateProvider } from "@/context/TransferTemplateContext";
 import { SnackbarProvider } from "@/context/SnackbarContext";
 import { PayFlowProvider } from "@/context/PayFlowContext";
+import { TransferInProvider } from "@/context/TransferInContext";
 import { AppLockProvider, useAppLockState } from "@/context/AppLockContext";
 import { useWarmLinkGate } from "@/context/warmLinkGate";
 import { DatabaseErrorScreen } from "@/components/DatabaseErrorScreen";
@@ -111,19 +112,21 @@ function StartedApp({ lockPrefs }: { lockPrefs: TAppLockPrefs }) {
             <TransferTemplateProvider>
               <ExpenseProvider>
                 <SnackbarProvider>
-                  <BottomSheetModalProvider>
-                    <PayFlowProvider>
-                      <Stack
-                        UNSTABLE_router={skipRepeatPush}
-                        screenOptions={{
-                          headerShown: false,
-                          contentStyle: { backgroundColor: colors.background },
-                        }}
-                      />
-                      <NotificationRouter />
-                      <UpcomingBillsWidgetSync />
-                    </PayFlowProvider>
-                  </BottomSheetModalProvider>
+                  <TransferInProvider>
+                    <BottomSheetModalProvider>
+                      <PayFlowProvider>
+                        <Stack
+                          UNSTABLE_router={skipRepeatPush}
+                          screenOptions={{
+                            headerShown: false,
+                            contentStyle: { backgroundColor: colors.background },
+                          }}
+                        />
+                        <NotificationRouter />
+                        <UpcomingBillsWidgetSync />
+                      </PayFlowProvider>
+                    </BottomSheetModalProvider>
+                  </TransferInProvider>
                 </SnackbarProvider>
               </ExpenseProvider>
             </TransferTemplateProvider>

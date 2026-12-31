@@ -1,4 +1,3 @@
-import dayjs from "dayjs";
 import { getAll as getAllAccounts } from "@/db/accounts";
 import { getAll as getAllTransactions } from "@/db/accountTransactions";
 import { getAll as getAllCardBills } from "@/db/cardBills";
@@ -34,13 +33,14 @@ export async function refreshUpcomingBillsWidget(): Promise<void> {
     const expensesById = keyBy(expenses, "id");
     const getBillProgress = (expense: Expense, year: number, month: number) =>
       billProgressOf(expense, year, month, monthLedger);
+    const now = new Date();
     const { overdue, upcoming } = computeDueBills({
       expenses,
       getMonthStatus: (id, year, month) => monthStatusOf({ expense: expensesById[id], year, month, monthStatuses }),
       getBillProgress,
       getCardBills: (year, month) =>
-        cardBillsFor({ accounts, transactions, billOverrides, year, month, now: new Date() }),
-      today: dayjs().startOf("day").toDate(),
+        cardBillsFor({ accounts, transactions, billOverrides, year, month, now }),
+      today: now,
     });
     await setUpcomingBillsSnapshot(upcomingBillsJson({ overdue, upcoming, getBillProgress, accounts }));
   } catch (error) {

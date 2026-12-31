@@ -1,0 +1,30 @@
+See what is due this month and what is late, then mark a bill paid in a tap or two. You pay the bill the way you always do, and Recur records that you did. Recur moves no money.
+
+Recur keeps your recurring bills in one place, together with the accounts you pay them from and the money you have lent to people you know. Amounts are in Philippine pesos (₱).
+
+Bills
+Add monthly, yearly and one-off bills, each due on a day of the month. A bill due on the 31st falls on the last day of shorter months. Bills that change every month, like Electricity or Water, show TBD until you pay them, and you enter the actual amount then. Give a bill a start and end month so an installment plan or a cancelled subscription stops on its own.
+
+Home
+Home shows what is left to pay this month, what is late and what is due next, plus what you spent and what came in. Late bills turn red and stay on Home for up to 3 months until you pay them. Recur never marks anything paid for you. The Recurring tab steps through any month.
+
+Paying
+Pay marks a bill paid and records the amount, the date and the account it came from. Undo shows right after, in case you tapped the wrong bill. Recur does not send money, lend money or process payments. You pay the bill the way you always do, then mark it here.
+
+Reminders
+Recur reminds you before a bill is due and again on the due day, at the time of day you choose. A reminder for a single bill has a Mark paid button.
+
+Accounts and cards
+Add bank accounts, e-wallets, credit cards and cash. Net worth adds up everything you have, lend and owe. A credit card keeps its limit, statement day and due date, and each month's card bill joins your other dues. Savings interest is credited at your account's rate, minus withholding tax. Move money between accounts with transfer fees, and save a transfer as a template. Balances stay hidden until you tap the eye. Archive an account you closed and its history stays.
+
+Loans
+Loans is a personal IOU tracker for money you lent to people you know. Record who borrowed, how much, which account it came from and the interest, if any. Log repayments as they come in and see what is still owed. Keep a photo of the IOU or a receipt with the loan. Lending is not spending, so loans stay out of your expense and income totals. Recur does not lend money to anyone.
+
+Activity and Stats
+Activity lists every payment, card charge, income, transfer and loan by day, with filters and search. Stats breaks spending and income down by category for a month or a whole year. Start with 12 expense categories, such as Housing, Utilities, Subscriptions and Food, and add your own.
+
+On your phone
+Two Android widgets: Upcoming bills lists what is late and what is next, and Quick add opens a new expense, income, transfer or loan. Share a bank or e-wallet text message into Recur and it fills in the amount, date and account for you to check before you save.
+
+Backups and privacy
+Recur has no sign-up and shows no ads. It works offline and does not send your data anywhere. Your records live in a database on your phone. Export a backup to one file and keep it where you like, then import it to add what is missing. A copy can also leave the phone through a backup you export, or through Android's own device backup if it is turned on. An optional app lock asks for your phone's screen lock when you open Recur.

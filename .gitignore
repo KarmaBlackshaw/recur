@@ -9,7 +9,8 @@ CLAUDE.local.md
 .claude/memory
 
 # local env (dev flags, e.g. EXPO_PUBLIC_SEED_DUMMY)
-.env
+.env*
+!.env.example
 
 # local planning/run artifacts
 docs/
@@ -17,3 +18,15 @@ docs/
 # Gradle output of local Expo modules
 modules/*/android/build
 modules/*/android/.cxx
+
+# Secrets: Play service account key, signing keys, EAS local credentials
+google-play-service-account*.json
+*service-account*.json
+credentials.json
+*.keystore
+*.jks
+*.p8
+*.p12
+*.pem
+*.key
+*.mobileprovision

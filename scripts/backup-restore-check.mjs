@@ -668,7 +668,7 @@ try {
       logoUri: null,
       bank: null,
     };
-    const bank = await addAccount({
+    const { account: bank } = await addAccount({
       ...accountInput,
       name: "Payroll",
       type: "debit",
@@ -680,7 +680,7 @@ try {
       bank: "bpi",
     });
     files.set(resolveAccountLogo(bank.logoUri), LOGO_DATA);
-    const card = await addAccount({
+    const { account: card } = await addAccount({
       ...accountInput,
       name: "Visa",
       type: "credit",

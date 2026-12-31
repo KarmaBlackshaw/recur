@@ -1,10 +1,12 @@
 import dayjs from "dayjs";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { getDB } from "@/db/schema";
+import { emptyTxnFields, insertRow } from "@/db/accountTransactions";
 import { withWriteTransaction } from "@/db/withWriteTransaction";
 import type { BankId } from "@/constants/banks";
 import { isIoniconName } from "@/constants/ionicons";
-import type { Account, AccountInput, AccountType, InterestPeriod } from "@/types";
+import { canDeleteAccount } from "@/utils/accounts/canDeleteAccount";
+import type { Account, AccountInput, AccountTransaction, AccountType, InterestPeriod } from "@/types";
 import type { BackupAccount } from "@/utils/backup/types";
 
 interface AccountRow {
@@ -50,20 +52,44 @@ export async function getAll(): Promise<Account[]> {
   return rows.map(toAccount);
 }
 
-export async function insert(input: AccountInput): Promise<Account> {
+export interface TInsertedAccount {
+  account: Account;
+  // The "adjust" row that sets the opening balance; null when there is none.
+  openingTransaction: AccountTransaction | null;
+}
+
+// The account and its opening-balance row land together or not at all.
+export async function insert(input: AccountInput, openingBalance = 0): Promise<TInsertedAccount> {
   const db = await getDB();
   const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const createdAt = new Date().toISOString();
-  const row = await db.getFirstAsync<{ max_order: number | null }>(
-    "SELECT MAX(sort_order) AS max_order FROM accounts"
-  );
-  const sortOrder = (row?.max_order ?? -1) + 1;
   const interestAccruedThrough = input.type === "debit" ? dayjs().format("YYYY-MM-DD") : null;
-  await db.runAsync(
-    `INSERT INTO accounts (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.name, input.type, sortOrder, input.interestRate, input.interestPeriod, input.taxRate, interestAccruedThrough, input.creditLimit, input.statementDay, input.dueDay, createdAt, input.color, input.icon, input.logoUri, input.bank, null, input.reminderDaysBefore]
-  );
-  return { ...input, id, sortOrder, interestAccruedThrough, archivedAt: null, createdAt };
+  let sortOrder = 0;
+  let openingTransaction: AccountTransaction | null = null;
+  await withWriteTransaction(db, async (txn) => {
+    const row = await txn.getFirstAsync<{ max_order: number | null }>(
+      "SELECT MAX(sort_order) AS max_order FROM accounts"
+    );
+    sortOrder = (row?.max_order ?? -1) + 1;
+    await txn.runAsync(
+      `INSERT INTO accounts (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.name, input.type, sortOrder, input.interestRate, input.interestPeriod, input.taxRate, interestAccruedThrough, input.creditLimit, input.statementDay, input.dueDay, createdAt, input.color, input.icon, input.logoUri, input.bank, null, input.reminderDaysBefore]
+    );
+    if (openingBalance !== 0) {
+      openingTransaction = await insertRow(txn, {
+        ...emptyTxnFields(),
+        accountId: id,
+        kind: "adjust",
+        amount: openingBalance,
+        note: "Opening balance",
+        createdAt,
+      });
+    }
+  });
+  return {
+    account: { ...input, id, sortOrder, interestAccruedThrough, archivedAt: null, createdAt },
+    openingTransaction,
+  };
 }
 
 export async function getById(id: string): Promise<Account | undefined> {
@@ -94,6 +120,9 @@ export async function update(id: string, input: AccountInput): Promise<void> {
 }
 
 export async function remove(id: string): Promise<void> {
+  if (!canDeleteAccount(id)) {
+    throw new Error("Cash can't be deleted");
+  }
   const db = await getDB();
   const row = await db.getFirstAsync<{ name: string }>("SELECT name FROM accounts WHERE id = ?", [id]);
   const note = `Transfer with ${row?.name ?? ""}`;

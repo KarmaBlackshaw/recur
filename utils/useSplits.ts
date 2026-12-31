@@ -69,9 +69,15 @@ export function useSplits(): TSplits {
       if (!group) {
         return undefined;
       }
-      return splitImpact({ group, transactions });
+      return splitImpact({
+        group,
+        transactions,
+        repayments: loans.repayments,
+        paymentsOf: loans.paymentsOf,
+        today,
+      });
     },
-    [getSplitGroup, transactions]
+    [getSplitGroup, transactions, loans.repayments, loans.paymentsOf, today]
   );
 
   const reload = async () => {
@@ -111,7 +117,7 @@ export function useSplits(): TSplits {
     }
     const issues = [
       ...draftIssues(draft, options),
-      ...checkSplitEdit({ group, draft, paymentsOf: loans.paymentsOf, today, options }),
+      ...checkSplitEdit({ group, draft, paymentsOf: loans.paymentsOf, today }),
     ];
     if (issues.length > 0) {
       throw new SplitValidationError(issues);
@@ -142,7 +148,7 @@ export function useSplits(): TSplits {
     if (error) {
       throw error;
     }
-    const photos = await removeSplitRows(splitGroupId);
+    const photos = await removeSplitRows(splitGroupId, impact.extraTransactionIds);
     await reload();
     await deleteLoanPhotos(photos);
   });
@@ -153,9 +159,7 @@ export function useSplits(): TSplits {
       throw new Error("Split not found");
     }
     const now = new Date().toISOString();
-    const reversals = [...impact.payments, ...impact.loanOuts, ...impact.repayments, ...impact.excessIncome].map(
-      (txn) => buildReversal(txn, now)
-    );
+    const reversals = impact.rows.map((txn) => buildReversal(txn, now));
     const error = accounts.overdraftError(reversals);
     if (error) {
       throw error;

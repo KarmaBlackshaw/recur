@@ -11,6 +11,11 @@ const { buildSplitPlan } = await import("@/utils/splits/buildSplitPlan");
 const { hasValidSplitFields } = await import("@/utils/splits/hasValidSplitFields");
 const { withSplitDefaults } = await import("@/utils/splits/withSplitDefaults");
 const { buildReversal } = await import("@/utils/reversals/buildReversal");
+const { splitImpact } = await import("@/utils/splits/splitImpact");
+const { groupRepayments } = await import("@/utils/loans/groupRepayments");
+const { inEffectTransactions } = await import("@/utils/reversals/inEffectTransactions");
+const { summarizeLoan } = await import("@/utils/loans/summarizeLoan");
+const { findOverdraft } = await import("@/utils/accounts/findOverdraft");
 
 const PAID_DATE = "2026-01-05T09:00:00.000Z";
 
@@ -61,24 +66,27 @@ async function seedAccounts(m) {
 
 const TYPE_OF = { cash: "cash", debit: "debit", credit: "credit" };
 
-function draftOf({ total, accountId, people, categories, splitGroupId = null, paidDate = PAID_DATE, note = "" }) {
+function draftOf({ total, accountId, people, categories, owner = { pinned: null }, splitGroupId = null, paidDate = PAID_DATE, note = "" }) {
   return {
     splitGroupId,
     total,
     accountId,
     paidDate,
     note,
-    owner: { pinned: null },
+    owner,
     people: people.map((person) => ({ loanId: null, pinned: null, ...person })),
     categories: categories.map((category) => ({ expenseId: null, pinned: null, ...category })),
   };
 }
 
 // A new split: ₱total paid from `accountKey`, split with `borrowers`, the owner's share across `categoryNames`.
-function newPlan({ accounts, accountKey, groupId, total = 1000, borrowers = ["Ana", "Ben"], categoryNames = ["Food"], paidDate }) {
+function newPlan({
+  accounts, accountKey, groupId, total = 1000, borrowers = ["Ana", "Ben"], categoryNames = ["Food"], owner, paidDate,
+}) {
   const draft = draftOf({
     total,
     accountId: accounts[accountKey],
+    owner,
     paidDate,
     people: borrowers.map((borrower) => ({ borrower })),
     categories: categoryNames.map((category) => ({ category })),
@@ -110,6 +118,100 @@ async function loadGroup(m, groupId) {
 }
 
 const loanOf = (group, borrower) => group.loans.find((loan) => loan.borrower === borrower);
+
+// What a split Delete / Revert touches, computed the way the app does: in-effect rows, active loans, grouped repayments.
+async function impactFrom(m, groupId, today) {
+  const transactions = inEffectTransactions(await m.txns.getAll());
+  const loans = (await m.loans.getAll()).filter((loan) => loan.revertedAt === null);
+  const repayments = groupRepayments({ transactions, loans, summaries: {} });
+  return splitImpact({
+    group: await loadGroup(m, groupId),
+    transactions,
+    repayments,
+    paymentsOf: (loanId) => transactions.filter((txn) => txn.loanId === loanId && txn.kind === "loan_in"),
+    today,
+  });
+}
+
+const round2 = (amount) => Math.round(amount * 100) / 100;
+
+// Σ amount per account_id over every raw account_transactions row, reversals included.
+async function balanceByAccount(m) {
+  const sums = await m.db.getAllAsync("SELECT account_id AS accountId, SUM(amount) AS balance FROM account_transactions GROUP BY account_id");
+  return Object.fromEntries(sums.map(({ accountId, balance }) => [accountId, round2(balance)]));
+}
+
+// Every account's balance after = its balance before + Σ `moved` on it (moved: { accountId, amount }[], signed).
+async function assertBalancesMoved(m, before, moved, label) {
+  const after = await balanceByAccount(m);
+  const expected = { ...before };
+  for (const { accountId, amount } of moved) {
+    expected[accountId] = round2((expected[accountId] ?? 0) + amount);
+  }
+  for (const accountId of new Set([...Object.keys(after), ...Object.keys(expected)])) {
+    assert.equal(after[accountId] ?? 0, expected[accountId] ?? 0, `${label}: balance of ${accountId}`);
+  }
+}
+
+// Repayment Y pays split loan S1 (y1, debit) and standalone L2 (y2 plus its Overpayment income ey, both on cash). S is
+// Ana ₱300 + Ben ₱300 + owner ₱300 on debit, L2 is lent after S. Bystanders go in BEFORE Y: L3 (Cy) with its own
+// repayment z and income ez. Ben's loan carries a photo. `cashLent` > 0 also lends that much from cash first (Dan).
+async function seedMultiLoan(m, { cashLent = 0 } = {}) {
+  const accounts = await seedAccounts(m);
+  await m.splitWrites.insertSplit(newPlan({ accounts, accountKey: "debit", groupId: "S", total: 900, borrowers: ["Ana", "Ben"] }));
+  const standalone = { accountId: accounts.debit, lentAt: "2026-01-20T09:00:00.000Z", interest: { type: "none" }, note: null, splitGroupId: null };
+  const l2 = await m.loans.insert({ ...standalone, borrower: "Ana", principal: 200 });
+  const l3 = await m.loans.insert({ ...standalone, borrower: "Cy", principal: 150 });
+  if (cashLent > 0) {
+    await m.loans.insert({ ...standalone, accountId: accounts.cash, borrower: "Dan", principal: cashLent });
+  }
+  await m.loans.insertPayments(
+    [{ loanId: l3.id, accountId: accounts.debit, amount: 150, paidAt: "2026-02-01T09:00:00.000Z" }],
+    { amount: 10, category: "Overpayment" }
+  );
+  const group = await loadGroup(m, "S");
+  const s1 = loanOf(group, "Ana");
+  await m.loans.insertPayments(
+    [
+      { loanId: s1.id, accountId: accounts.debit, amount: 300, paidAt: "2026-02-10T12:00:00.000Z" },
+      { loanId: l2.id, accountId: accounts.cash, amount: 200, paidAt: "2026-02-10T12:00:00.000Z" },
+    ],
+    { amount: 20, category: "Overpayment" }
+  );
+  await m.loans.setPhotos(loanOf(group, "Ben").id, ["p.jpg"]);
+  const only = async (where, ...params) => (await rows(m.db, "account_transactions", where, ...params))[0];
+  const ey = await only("kind = 'income' AND loan_id = ?", l2.id);
+  return {
+    accounts,
+    l2,
+    l3,
+    ey,
+    y1: await only("kind = 'loan_in' AND loan_id = ?", s1.id),
+    y2: await only("kind = 'loan_in' AND loan_id = ?", l2.id),
+    z: await only("kind = 'loan_in' AND loan_id = ?", l3.id),
+    ez: await only("kind = 'income' AND loan_id = ?", l3.id),
+    // L2, L3 and every row of theirs except ey and ey's reversal: a Delete / Revert of S must leave these untouched.
+    bystanders: async () => ({
+      loans: await rows(m.db, "loans", "id IN (?, ?)", l2.id, l3.id),
+      txns: await rows(
+        m.db,
+        "account_transactions",
+        "loan_id IN (?, ?) AND id != ? AND COALESCE(reverses_id, '') != ?",
+        l2.id,
+        l3.id,
+        ey.id,
+        ey.id
+      ),
+    }),
+  };
+}
+
+// Whether L2 is still settled by the in-effect repayments on it.
+async function isLoanSettled(m, loanId, today) {
+  const loan = (await m.loans.getAll()).find(({ id }) => id === loanId);
+  const payments = inEffectTransactions(await m.txns.getAll()).filter((txn) => txn.loanId === loanId && txn.kind === "loan_in");
+  return summarizeLoan({ loan, payments, today }).isSettled;
+}
 
 // A split with a repayment from Ana (loan_in 100 + Overpayment income 20) and a photo on Ben's loan.
 async function seedRichSplit(m, accounts, groupId, { categoryNames = ["Food"], photo = "p.jpg" } = {}) {
@@ -579,6 +681,272 @@ async function main() {
     const orphans = await countOf(m.db, "expenses", "category NOT IN (SELECT name FROM categories WHERE kind = 'expense')");
     assert.equal(orphans, 0, "no expense names a missing category");
     console.log("8 category delete with reverted rows ok");
+  }
+
+  // 9. Multi-loan Delete (A10): one repayment pays split loan S1 and standalone L2, and its Overpayment income lands on
+  // L2 (the last payment's loan). Deleting the split must take that income too.
+  {
+    const m = await fresh();
+    const { l2, ey, y2, bystanders } = await seedMultiLoan(m);
+    const group = await loadGroup(m, "S");
+    const impact = await impactFrom(m, "S", "2026-03-01");
+    assert.equal(impact.photoCount, 1, "Ben's photo is counted");
+    assert.deepEqual(impact.extraTransactionIds, [ey.id], "only ey sits outside the group");
+    assert.equal(impact.rows.length, 5, "payment, two loan_outs, y1 and ey");
+    const bystandersBefore = await bystanders();
+    const before = await balanceByAccount(m);
+
+    const photos = await m.splitWrites.removeSplit("S", impact.extraTransactionIds);
+
+    assert.deepEqual(photos, ["p.jpg"], "removeSplit hands back the photo names");
+    assert.equal(
+      await countOf(m.db, "account_transactions", "id = ?", ey.id),
+      0,
+      "ey (₱20.00 Overpayment income on L2) must go with the split"
+    );
+    const goneExpenses = group.expenses.map((expense) => expense.id);
+    const goneLoans = group.loans.map((loan) => loan.id);
+    const ofGroup = `expense_id IN (${goneExpenses.map(() => "?").join(", ")}) OR loan_id IN (${goneLoans.map(() => "?").join(", ")})`;
+    assert.equal(await countOf(m.db, "account_transactions", ofGroup, ...goneExpenses, ...goneLoans), 0, "no row of the group is left");
+    assert.deepEqual(await groupRows(m.db, "S"), { expenses: [], loans: [], txns: [] });
+    assert.equal(await countOf(m.db, "account_transactions", "id = ?", y2.id), 1, "y2 stays");
+    assert.equal(await countOf(m.db, "loans", "id = ?", l2.id), 1, "L2 stays");
+    assert.equal(await isLoanSettled(m, l2.id, "2026-03-01"), true, "L2 is still settled by y2");
+    assert.deepEqual(await bystanders(), bystandersBefore, "L2, L3, y2, z and ez are byte-identical");
+    await assertBalancesMoved(
+      m,
+      before,
+      impact.rows.map(({ accountId, amount }) => ({ accountId, amount: -amount })),
+      "delete"
+    );
+    assert.equal(
+      await countOf(m.db, "account_transactions", "reverses_id IS NOT NULL AND reverses_id NOT IN (SELECT id FROM account_transactions)"),
+      0,
+      "no orphan reversal"
+    );
+    console.log("9 multi-loan delete ok");
+  }
+
+  // 9b. Delete atomicity: ey is deleted AFTER the group's own rows (removeByGroup, removeGroupLoansInTxn, then the
+  // extras), so a failure on ey proves the group deletes rolled back too. Were the order reversed this would prove less.
+  {
+    const m = await fresh();
+    const { accounts, ey } = await seedMultiLoan(m);
+    const impact = await impactFrom(m, "S", "2026-03-01");
+    const tables = async () => ({
+      expenses: await rows(m.db, "expenses"),
+      loans: await rows(m.db, "loans"),
+      txns: await rows(m.db, "account_transactions"),
+    });
+    const before = await tables();
+    await m.db.execAsync(
+      `CREATE TRIGGER boom BEFORE DELETE ON account_transactions WHEN OLD.id = '${ey.id}' BEGIN SELECT RAISE(ABORT, 'boom'); END`
+    );
+    await assert.rejects(m.splitWrites.removeSplit("S", impact.extraTransactionIds), /boom/);
+    assert.deepEqual(await tables(), before, "a failed delete leaves every table untouched");
+    const loansAfter = await loadGroup(m, "S");
+    assert.deepEqual([loansAfter.expenses.length, loansAfter.loans.length], [1, 2], "the group's expenses and loans are all there");
+    assert.equal(await countOf(m.db, "account_transactions", "id = ?", ey.id), 1, "ey is still there");
+    assert.deepEqual(loanOf(loansAfter, "Ben").photos, ["p.jpg"], "the photo is intact");
+
+    await m.db.execAsync("DROP TRIGGER boom");
+    assert.deepEqual(await m.splitWrites.removeSplit("S", impact.extraTransactionIds), ["p.jpg"], "the real delete succeeds");
+    assert.deepEqual(await groupRows(m.db, "S"), { expenses: [], loans: [], txns: [] });
+    assert.equal(await countOf(m.db, "account_transactions", "id = ?", ey.id), 0);
+
+    // A stale extra id (already deleted elsewhere) deletes nothing and does not stop the group delete.
+    await m.splitWrites.insertSplit(newPlan({ accounts, accountKey: "debit", groupId: "S2" }));
+    assert.equal((await groupRows(m.db, "S2")).loans.length, 2);
+    await m.splitWrites.removeSplit("S2", ["no-such-id"]);
+    assert.deepEqual(await groupRows(m.db, "S2"), { expenses: [], loans: [], txns: [] }, "S2 is gone");
+    console.log("9b delete atomicity ok");
+  }
+
+  // 9c. Overdraft mirror of useSplits' two gates over the real ledger: Cash holds ₱10.00 after Y (Dan took ₱210.00
+  // out first, y2 + ey put ₱220.00 in), so taking ey leaves it ₱10.00 short; without ey there is nothing to refuse.
+  {
+    const m = await fresh();
+    const { accounts, ey } = await seedMultiLoan(m, { cashLent: 210 });
+    const impact = await impactFrom(m, "S", "2026-03-01");
+    const accountList = await m.accounts.getAll();
+    const transactions = await m.txns.getAll();
+    const reversals = impact.rows.map((txn) => buildReversal(txn, "2026-03-01T00:00:00.000Z"));
+    const gates = ({ ids, changes }) => ({
+      delete: findOverdraft({ accounts: accountList, transactions, changes: [], isReplaced: (txn) => ids.has(txn.id) }),
+      revert: findOverdraft({ accounts: accountList, transactions, changes }),
+    });
+
+    const withEy = gates({ ids: new Set(impact.transactionIds), changes: reversals });
+    assert.deepEqual([withEy.delete?.account.id, withEy.delete?.shortfall], [accounts.cash, 10], "Delete names Cash, ₱10.00 short");
+    assert.deepEqual([withEy.revert?.account.id, withEy.revert?.shortfall], [accounts.cash, 10], "Revert names Cash, ₱10.00 short");
+
+    const withoutEy = gates({
+      ids: new Set(impact.transactionIds.filter((id) => id !== ey.id)),
+      changes: reversals.filter((reversal) => reversal.reversesId !== ey.id),
+    });
+    assert.equal(withoutEy.delete, undefined, "Delete without ey is allowed");
+    assert.equal(withoutEy.revert, undefined, "Revert without ey is allowed");
+    console.log("9c overdraft mirror ok");
+  }
+
+  // 10. Multi-loan Revert (A10): the reversals include ey, y2 is left alone, and every balance moves by exactly them.
+  {
+    const m = await fresh();
+    const { l2, l3, ey, y2, bystanders } = await seedMultiLoan(m);
+    const now = "2026-03-01T00:00:00.000Z";
+    const impact = await impactFrom(m, "S", "2026-03-01");
+    const reversals = impact.rows.map((txn) => buildReversal(txn, now));
+    const bystandersBefore = await bystanders();
+    const before = await balanceByAccount(m);
+    const ledgerBefore = await countOf(m.db, "account_transactions");
+
+    await m.splitWrites.revertSplit("S", reversals, now);
+
+    const reversalRows = await rows(m.db, "account_transactions", "kind = 'reversal'");
+    assert.equal(reversalRows.length, impact.rows.length, "one reversal per impact row");
+    assert.deepEqual(
+      reversalRows.map((row) => row.reverses_id).sort(),
+      impact.rows.map((row) => row.id).sort(),
+      "each impact row is reversed once"
+    );
+    assert.equal(await countOf(m.db, "account_transactions", "reverses_id = ?", ey.id), 1, "ey is reversed");
+    assert.equal(await countOf(m.db, "account_transactions", "reverses_id = ?", y2.id), 0, "y2 is not reversed");
+    assert.equal(await countOf(m.db, "account_transactions"), ledgerBefore + impact.rows.length, "nothing else was written");
+    assert.equal(await isLoanSettled(m, l2.id, "2026-03-01"), true, "L2 is still settled by y2");
+    const { expenses, loans } = await groupRows(m.db, "S");
+    for (const row of [...expenses, ...loans]) {
+      assert.equal(row.reverted_at, now, "reverted_at set on every row of the group");
+    }
+    assert.deepEqual(
+      (await rows(m.db, "loans", "id IN (?, ?)", l2.id, l3.id)).map((loan) => loan.reverted_at),
+      [null, null],
+      "L2 and L3 stay live"
+    );
+    assert.deepEqual(await bystanders(), bystandersBefore, "L2, L3, y2, z and ez are byte-identical");
+    await assertBalancesMoved(m, before, reversals, "revert");
+    console.log("10 multi-loan revert ok");
+  }
+
+  // 10b. Revert atomicity: the impact and its reversals are built BEFORE ey is reversed on its own, so the stale set
+  // still carries ey (rebuilding the impact would drop it from the in-effect view and pass for the wrong reason).
+  // ey is the last row, so the four reversals before it are written and must roll back with it.
+  {
+    const m = await fresh();
+    const { ey } = await seedMultiLoan(m);
+    const now = "2026-03-01T00:00:00.000Z";
+    const impact = await impactFrom(m, "S", "2026-03-01");
+    const reversals = impact.rows.map((txn) => buildReversal(txn, now));
+    const eyRow = impact.rows.find((row) => row.id === ey.id);
+    await m.withWriteTransaction(m.db, (txn) => m.txns.insertReversalRows(txn, [buildReversal(eyRow, now)]));
+    const ledgerBefore = await rows(m.db, "account_transactions");
+    assert.equal(await countOf(m.db, "account_transactions", "kind = 'reversal'"), 1);
+
+    await assert.rejects(m.splitWrites.revertSplit("S", reversals, now), /Already reverted/);
+
+    assert.deepEqual(await rows(m.db, "account_transactions"), ledgerBefore, "no reversal beyond ey's was kept");
+    const { expenses, loans } = await groupRows(m.db, "S");
+    assert.deepEqual([...expenses, ...loans].map((row) => row.reverted_at), [null, null, null], "the group is still live");
+    console.log("10b revert atomicity ok");
+  }
+
+  // 11. Zero owner share: a split of loans only (0 expense rows) inserts, updates 0 → 1 → 0, deletes and reverts.
+  {
+    const m = await fresh();
+    const accounts = await seedAccounts(m);
+    const loanOuts = (groupId) =>
+      countOf(m.db, "account_transactions", "kind = 'loan_out' AND loan_id IN (SELECT id FROM loans WHERE split_group_id = ?)", groupId);
+    await m.splitWrites.insertSplit(
+      newPlan({ accounts, accountKey: "debit", groupId: "Z0", total: 600, categoryNames: [], owner: { pinned: 0 } })
+    );
+    assert.deepEqual(
+      [await countOf(m.db, "expenses"), await countOf(m.db, "loans", "split_group_id = 'Z0'"), await loanOuts("Z0")],
+      [0, 2, 2],
+      "0 expenses, 2 loans, 2 loan_outs"
+    );
+
+    // 0 → 1: the owner takes a share (₱900 over three), one category.
+    const peopleOf = (group) => group.loans.map(({ id, borrower }) => ({ borrower, loanId: id }));
+    const up = buildSplitPlan({
+      draft: draftOf({
+        total: 900, accountId: accounts.debit, splitGroupId: "Z0", people: peopleOf(await loadGroup(m, "Z0")),
+        categories: [{ category: "Food" }],
+      }),
+      accountType: "debit",
+      existing: await loadGroup(m, "Z0"),
+      splitGroupId: "Z0",
+    });
+    assert.deepEqual([up.expenses.length, up.removedExpenseIds], [1, []]);
+    await m.splitWrites.updateSplit(up);
+    const [expense] = (await loadGroup(m, "Z0")).expenses;
+    assert.equal(expense.amount, 300, "the owner's expense row is ₱300.00");
+    assert.equal(await countOf(m.db, "account_transactions", "kind = 'payment' AND expense_id = ?", expense.id), 1);
+    assert.equal(await loanOuts("Z0"), 2);
+
+    // 1 → 0: the owner takes nothing again; the expense goes with its payment row.
+    const down = buildSplitPlan({
+      draft: draftOf({
+        total: 600, accountId: accounts.debit, splitGroupId: "Z0", owner: { pinned: 0 },
+        people: peopleOf(await loadGroup(m, "Z0")), categories: [],
+      }),
+      accountType: "debit",
+      existing: await loadGroup(m, "Z0"),
+      splitGroupId: "Z0",
+    });
+    assert.deepEqual([down.expenses.length, down.removedExpenseIds], [0, [expense.id]]);
+    await m.splitWrites.updateSplit(down);
+    assert.deepEqual([await countOf(m.db, "expenses"), await countOf(m.db, "account_transactions", "kind = 'payment'")], [0, 0]);
+    assert.deepEqual([await loanOuts("Z0"), await countOf(m.db, "loans")], [2, 2], "the loans are kept");
+    console.log("11 zero owner share insert + update ok");
+  }
+
+  // 11b / 11c. Delete and Revert of a loans-only split that Ana has repaid (₱300 + ₱20 Overpayment income).
+  const seedZeroOwner = async () => {
+    const m = await fresh();
+    const accounts = await seedAccounts(m);
+    await m.splitWrites.insertSplit(
+      newPlan({ accounts, accountKey: "debit", groupId: "Z0", total: 600, categoryNames: [], owner: { pinned: 0 } })
+    );
+    const ana = loanOf(await loadGroup(m, "Z0"), "Ana");
+    await m.loans.insertPayments(
+      [{ loanId: ana.id, accountId: accounts.debit, amount: 300, paidAt: "2026-02-10T12:00:00.000Z" }],
+      { amount: 20, category: "Overpayment" }
+    );
+    return m;
+  };
+  {
+    const m = await seedZeroOwner();
+    const impact = await impactFrom(m, "Z0", "2026-03-01");
+    assert.deepEqual([impact.expenseCount, impact.loanCount, impact.rows.length], [0, 2, 4], "2 loan_outs, loan_in, income");
+    assert.deepEqual(impact.extraTransactionIds, []);
+    const before = await balanceByAccount(m);
+    await m.splitWrites.removeSplit("Z0", impact.extraTransactionIds);
+    assert.deepEqual(
+      [await countOf(m.db, "loans"), await countOf(m.db, "expenses"), await countOf(m.db, "account_transactions")],
+      [0, 0, 0],
+      "every loan, loan_in and income row of the group is gone"
+    );
+    await assertBalancesMoved(m, before, impact.rows.map(({ accountId, amount }) => ({ accountId, amount: -amount })), "zero-owner delete");
+    console.log("11 zero owner share delete ok");
+  }
+  {
+    const m = await seedZeroOwner();
+    const now = "2026-03-01T00:00:00.000Z";
+    const impact = await impactFrom(m, "Z0", "2026-03-01");
+    const reversals = impact.rows.map((txn) => buildReversal(txn, now));
+    const before = await balanceByAccount(m);
+    await m.splitWrites.revertSplit("Z0", reversals, now);
+    assert.equal(await countOf(m.db, "account_transactions", "kind = 'reversal'"), 4, "each of the 4 rows is reversed");
+    assert.deepEqual(
+      (await rows(m.db, "loans")).map((loan) => loan.reverted_at),
+      [now, now],
+      "both loans are reverted"
+    );
+    await assertBalancesMoved(m, before, reversals, "zero-owner revert");
+    const ledger = await rows(m.db, "account_transactions");
+    await assert.rejects(m.splitWrites.revertSplit("Z0", reversals, now), /Already reverted/);
+    await assert.rejects(m.splitWrites.revertSplit("Z0", [], now), /Already reverted/);
+    assert.deepEqual(await rows(m.db, "account_transactions"), ledger, "a refused revert changes nothing");
+    console.log("11 zero owner share revert ok");
   }
 }
 

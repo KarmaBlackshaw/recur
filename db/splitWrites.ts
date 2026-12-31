@@ -1,4 +1,4 @@
-import { emptyTxnFields, insertReversalRows, insertRow, newId, writeLedgerChange } from "@/db/accountTransactions";
+import { emptyTxnFields, insertReversalRows, insertRow, newId, removeInTxn, writeLedgerChange } from "@/db/accountTransactions";
 import { insert, markRevertedByGroup, newExpense, remove, removeByGroup, update } from "@/db/expenses";
 import {
   groupLoanPhotosInTxn, insertLoanInTxn, loanPhotosInTxn, removeGroupLoansInTxn, removeLoanInTxn, markGroupLoansRevertedInTxn,
@@ -69,13 +69,17 @@ export async function updateSplit(plan: TSplitPlan): Promise<string[]> {
   return removedPhotos;
 }
 
-// Hard delete of the group with every account row of it. A group matching nothing returns [].
-export async function removeSplit(splitGroupId: string): Promise<string[]> {
+// Hard delete of the group with every account row of it, plus `extraTransactionIds` (rows saved outside the group,
+// e.g. Overpayment income; their reversals cascade). A group matching nothing returns [].
+export async function removeSplit(splitGroupId: string, extraTransactionIds: readonly string[] = []): Promise<string[]> {
   let removedPhotos: string[] = [];
   await withWriteTransaction(await getDB(), async (txn) => {
     removedPhotos = await groupLoanPhotosInTxn(txn, splitGroupId);
     await removeByGroup(txn, splitGroupId);
     await removeGroupLoansInTxn(txn, splitGroupId);
+    if (extraTransactionIds.length > 0) {
+      await removeInTxn(txn, extraTransactionIds);
+    }
   });
   return removedPhotos;
 }

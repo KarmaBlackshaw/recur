@@ -211,14 +211,20 @@ export async function updateLoanPayment(
   });
 }
 
+// Deletes in the caller's transaction; never opens a second write connection.
+export async function removeInTxn(txn: SQLiteDatabase, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  await txn.runAsync(`DELETE FROM account_transactions WHERE id IN (${ids.map(() => "?").join(", ")})`, [...ids]);
+}
+
 export async function remove(ids: string[]): Promise<void> {
   if (ids.length === 0) {
     return;
   }
   const db = await getDB();
-  await withWriteTransaction(db, async (txn) => {
-    await txn.runAsync(`DELETE FROM account_transactions WHERE id IN (${ids.map(() => "?").join(", ")})`, ids);
-  });
+  await withWriteTransaction(db, (txn) => removeInTxn(txn, ids));
 }
 
 export async function creditInterest(accountId: string, gross: number, tax: number, through: string): Promise<void> {

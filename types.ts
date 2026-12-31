@@ -160,7 +160,7 @@ export interface TSplitDraft {
   people: TSplitPersonDraft[];
   categories: TSplitCategoryDraft[];
 }
-export interface TSplitOptions { allowZeroOwnerShare?: boolean; allowRemovingRepaidBorrower?: boolean }
+export interface TSplitOptions { allowZeroOwnerShare?: boolean }
 export interface TSplitShares { owner: number; people: number[] }
 export interface TSplitGroup { splitGroupId: string; expenses: Expense[]; loans: Loan[] }
 export type TParticipantRef = { role: "owner" } | { role: "person"; index: number };

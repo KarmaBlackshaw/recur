@@ -21,6 +21,16 @@ const { minLoanShare } = await import("../utils/splits/minLoanShare.ts");
 const { splitLoanStates } = await import("../utils/splits/splitLoanStates.ts");
 const { checkSplitEdit } = await import("../utils/splits/checkSplitEdit.ts");
 const { splitImpact } = await import("../utils/splits/splitImpact.ts");
+const { deleteSplitMessage } = await import("../utils/splits/deleteSplitMessage.ts");
+const { revertSplitMessage } = await import("../utils/splits/revertSplitMessage.ts");
+const { joinNames } = await import("../utils/joinNames.ts");
+const { countsLabel } = await import("../utils/countLabel.ts");
+const { overpaymentOutClause } = await import("../utils/loans/overpaymentOutClause.ts");
+const { otherIncomeClause } = await import("../utils/loans/otherIncomeClause.ts");
+const { OTHER_PAYMENT_INCOME } = await import("../constants/loans.ts");
+const { formatAmount } = await import("../utils/formatAmount.ts");
+const { groupRepayments } = await import("../utils/loans/groupRepayments.ts");
+const { planPaymentRemoval } = await import("../utils/loans/planPaymentRemoval.ts");
 const { splitReplacedIds } = await import("../utils/splits/splitReplacedIds.ts");
 const { reconstructSplit } = await import("../utils/splits/reconstructSplit.ts");
 const { buildSplitPlan } = await import("../utils/splits/buildSplitPlan.ts");
@@ -332,7 +342,11 @@ assert.deepEqual(
   editIssues(editDraft([person("Ben", null, "l2")])),
   [{ kind: "repaidBorrowerRemoved", loanId: "l1", borrower: "Ana" }]
 );
-assert.deepEqual(editIssues(editDraft([person("Ben", null, "l2")]), { allowRemovingRepaidBorrower: true }), []);
+assert.deepEqual(
+  editIssues(editDraft([person("Ben", null, "l2")]), { allowRemovingRepaidBorrower: true }),
+  [{ kind: "repaidBorrowerRemoved", loanId: "l1", borrower: "Ana" }],
+  "still blocked even when a JS caller passes the old key (D12)"
+);
 assert.deepEqual(editIssues(editDraft([person("Ana", null, "l1"), person("Ben", null, "l2"), person("Cy")])), [], "a new person never raises an edit issue");
 
 // F2 through checkSplitEdit: the interest loan kept as the only person.
@@ -393,19 +407,545 @@ const impactTxns = [
   txn("other-out", "loan_out", { loanId: "l9", amount: -50 }),
   txn("plain-income", "income", { amount: 80 }),
 ];
-const impact = splitImpact({ group: impactGroup, transactions: impactTxns });
-assert.equal(impact.expenseCount, 2);
-assert.equal(impact.loanCount, 2);
-assert.deepEqual(impact.payments.map(({ id }) => id), ["p1", "p2"]);
-assert.deepEqual(impact.loanOuts.map(({ id }) => id), ["lo1", "lo2"]);
-assert.deepEqual(impact.repayments.map(({ id }) => id), ["li1"]);
-assert.deepEqual(impact.excessIncome.map(({ id }) => id), ["inc1"]);
-assert.deepEqual([...impact.transactionIds].sort(), ["inc1", "li1", "lo1", "lo2", "p1", "p2"], "each id once, none from outside the group");
-
 const keptReplaced = splitReplacedIds({ group: impactGroup, removedLoanIds: [], transactions: impactTxns });
 assert.deepEqual([...keptReplaced].sort(), ["lo1", "lo2", "p1", "p2"], "payments and loan_outs; a retained loan's loan_in and income stay");
 const removedReplaced = splitReplacedIds({ group: impactGroup, removedLoanIds: ["l1"], transactions: impactTxns });
 assert.deepEqual([...removedReplaced].sort(), ["inc1", "li1", "lo1", "lo2", "p1", "p2"], "a removed loan's loan_in and income go too");
+
+// Every impact scenario below registers its fixture in impactCases; the sweep at the end of the A6 blocks re-checks the
+// invariants on each of them, over three `today` windows and both transaction orders.
+const impactCases = [];
+const impactWindows = ["2026-02-15", "2026-03-01", "2027-01-01"];
+const idsOf = (list) => list.map(({ id }) => id);
+const impactOf = ({ group, loans, rows }, today) => {
+  const paymentsOf = (loanId) => rows.filter((t) => t.loanId === loanId && t.kind === "loan_in");
+  const repayments = groupRepayments({ transactions: rows, loans, summaries: {} });
+  return { repayments, paymentsOf, impact: splitImpact({ group, transactions: rows, repayments, paymentsOf, today }) };
+};
+// An unrelated income (loanId null) and a bystander repayment (loan_in + Overpayment income on a standalone loan) that
+// no scenario's group touches; listed FIRST in a scenario's rows so "any sibling" can't pass for the touched leg.
+const bystanderLoan = loanOf("lb", "Bea", 100, { splitGroupId: null });
+const bystanderRows = () => [
+  txn("by-free", "income", { loanId: null, amount: 80 }),
+  txn("by-in", "loan_in", { loanId: "lb", amount: 100, repaymentId: "BY" }),
+  txn("by-ex", "income", { loanId: "lb", amount: 5, repaymentId: "BY" }),
+];
+const bystanderIds = ["by-free", "by-in", "by-ex"];
+
+// I1: a repayment on the split loan l1 with its own Overpayment income. inc1 sits in the direct bucket AND in plan.excess,
+// and must come out once.
+{
+  const i1Rows = [...bystanderRows(), ...impactTxns.map((t) => (t.id === "li1" || t.id === "inc1" ? { ...t, repaymentId: "R1" } : t))];
+  const i1Case = { name: "I1", group: impactGroup, loans: [...impactGroup.loans, bystanderLoan], rows: i1Rows, outside: [...bystanderIds, "other-pay", "other-out", "plain-income"] };
+  impactCases.push(i1Case);
+  const { impact: i1Impact } = impactOf(i1Case, "2026-03-01");
+  assert.equal(i1Impact.expenseCount, 2);
+  assert.equal(i1Impact.loanCount, 2);
+  assert.equal(i1Impact.photoCount, 0);
+  assert.deepEqual(idsOf(i1Impact.payments), ["p1", "p2"]);
+  assert.deepEqual(idsOf(i1Impact.loanOuts), ["lo1", "lo2"]);
+  assert.deepEqual(idsOf(i1Impact.repayments), ["li1"]);
+  assert.deepEqual(idsOf(i1Impact.excessIncome), ["inc1"], "inc1 once, though it is both a direct row and R1's excess");
+  assert.deepEqual(i1Impact.otherExcessIncome, []);
+  assert.deepEqual(i1Impact.extraTransactionIds, [], "inc1 sits on l1, a group loan");
+  assert.deepEqual(idsOf(i1Impact.rows), ["p1", "p2", "lo1", "lo2", "li1", "inc1"]);
+  assert.deepEqual(i1Impact.transactionIds, idsOf(i1Impact.rows), "each id once, none from outside the group");
+  assert.deepEqual(
+    i1Impact.borrowerRepayments,
+    [{ loanId: "l1", borrower: "Ana", repaidAmount: 300, paymentCount: 1 }],
+    "Overpayment income is not in repaidAmount; l2 has no repayment"
+  );
+}
+
+// I2: one repayment Y pays split loan s1 and standalone l2b, and its Overpayment income ey sits on l2b (the last
+// payment's loan). A bystander repayment Z and an unrelated income come first.
+const i2S1 = loanOf("s1", "Ana", 300, { photos: ["s1-a.jpg", "s1-b.jpg"] });
+const i2L2b = loanOf("l2b", "Ana", 200, { splitGroupId: null, lentAt: "2026-01-20" });
+const i2L3 = loanOf("l3", "Cy", 150, { splitGroupId: null });
+const i2Group = { splitGroupId: "g1", expenses: [expense1("e1", "Food", 300)], loans: [i2S1] };
+const i2Txns = (() => {
+  const yAt = { createdAt: "2026-02-10T12:00:00.000Z" };
+  return [
+    txn("inc-free", "income", { loanId: null, amount: 80 }),
+    txn("z", "loan_in", { loanId: "l3", amount: 150, repaymentId: "Z" }),
+    txn("ez", "income", { loanId: "l3", amount: 10, repaymentId: "Z" }),
+    txn("p1", "payment", { expenseId: "e1", amount: -300 }),
+    txn("lo-s1", "loan_out", { loanId: "s1", amount: -300 }),
+    txn("lo-l2b", "loan_out", { loanId: "l2b", amount: -200 }),
+    txn("y1", "loan_in", { loanId: "s1", amount: 300, repaymentId: "Y", ...yAt }),
+    txn("y2", "loan_in", { loanId: "l2b", amount: 200, repaymentId: "Y", ...yAt }),
+    txn("ey", "income", { loanId: "l2b", amount: 20, repaymentId: "Y", ...yAt }),
+  ];
+})();
+{
+  const i2Case = { name: "I2", group: i2Group, loans: [i2S1, i2L2b, i2L3], rows: i2Txns, outside: ["y2", "z", "ez", "inc-free", "lo-l2b"] };
+  impactCases.push(i2Case);
+  const { impact: i2Impact } = impactOf(i2Case, "2026-03-01");
+  assert.equal(i2Impact.expenseCount, 1);
+  assert.equal(i2Impact.loanCount, 1);
+  assert.equal(i2Impact.photoCount, 2, "the loan's two photos");
+  assert.deepEqual(idsOf(i2Impact.payments), ["p1"]);
+  assert.deepEqual(idsOf(i2Impact.loanOuts), ["lo-s1"]);
+  assert.deepEqual(idsOf(i2Impact.repayments), ["y1"]);
+  assert.deepEqual(idsOf(i2Impact.excessIncome), ["ey"], "ey: ₱20 Overpayment income on l2b");
+  assert.deepEqual(i2Impact.otherExcessIncome, []);
+  assert.deepEqual(i2Impact.extraTransactionIds, ["ey"]);
+  assert.deepEqual(idsOf(i2Impact.rows), ["p1", "lo-s1", "y1", "ey"], "payments, loanOuts, repayments, excessIncome");
+  assert.deepEqual(i2Impact.transactionIds, ["p1", "lo-s1", "y1", "ey"]);
+  assert.equal(i2Impact.transactionIds.filter((id) => id === "ey").length, 1, "ey once");
+  for (const id of i2Case.outside) {
+    assert.ok(!i2Impact.transactionIds.includes(id), `${id} stays out of the split's rows`);
+  }
+  assert.deepEqual(i2Impact.borrowerRepayments, [{ loanId: "s1", borrower: "Ana", repaidAmount: 300, paymentCount: 1 }]);
+}
+
+// I3: S1 ₱100 is paid by R1 (₱60) and R2 (₱40, with R2's own ₱10 Overpayment income e2 on the standalone L2). Removing
+// R1's payment alone would un-settle S1 and so break R2's income: the raw plan reports e2 under `others`. The split's
+// impact touches BOTH repayments and takes e2 once, as R2's own excess; otherExcessIncome stays empty.
+{
+  const s3 = loanOf("s3", "Ana", 100);
+  const l2c = loanOf("l2c", "Ben", 50, { splitGroupId: null, lentAt: "2026-01-20" });
+  const i3Group = { splitGroupId: "g1", expenses: [expense1("e3", "Food", 100)], loans: [s3] };
+  const at = (createdAt) => ({ createdAt });
+  const i3Rows = [
+    ...bystanderRows(),
+    txn("p3", "payment", { expenseId: "e3", amount: -100 }),
+    txn("lo-s3", "loan_out", { loanId: "s3", amount: -100 }),
+    txn("r1", "loan_in", { loanId: "s3", amount: 60, repaymentId: "R1", ...at("2026-02-10T12:00:00.000Z") }),
+    txn("r2-s3", "loan_in", { loanId: "s3", amount: 40, repaymentId: "R2", ...at("2026-02-12T12:00:00.000Z") }),
+    txn("r2-l2", "loan_in", { loanId: "l2c", amount: 50, repaymentId: "R2", ...at("2026-02-12T12:00:00.000Z") }),
+    txn("e2", "income", { loanId: "l2c", amount: 10, repaymentId: "R2", ...at("2026-02-12T12:00:00.000Z") }),
+  ];
+  const i3Case = { name: "I3", group: i3Group, loans: [s3, l2c, bystanderLoan], rows: i3Rows, outside: [...bystanderIds, "r2-l2"] };
+  impactCases.push(i3Case);
+  for (const today of impactWindows) {
+    const { impact: i3Impact, repayments: i3Repayments, paymentsOf: i3PaymentsOf } = impactOf(i3Case, today);
+    const r1 = i3Repayments.find(({ id }) => id === "R1");
+    const rawPlan = planPaymentRemoval({ repayment: r1, paymentIds: ["r1"], repayments: i3Repayments, paymentsOf: i3PaymentsOf, today });
+    assert.deepEqual(idsOf(rawPlan.others), ["e2"], `${today}: removing R1's payment alone breaks R2's income (the cross-repayment path fires)`);
+    assert.equal(rawPlan.excess, undefined, "R1 has no Overpayment income of its own");
+    assert.deepEqual(rawPlan.ids, ["r1", "e2"]);
+    assert.deepEqual(idsOf(i3Impact.excessIncome), ["e2"], `${today}: e2 once, as R2's own excess`);
+    assert.deepEqual(i3Impact.otherExcessIncome, [], `${today}: e2 is not counted a second time as another repayment's income`);
+    assert.deepEqual(i3Impact.extraTransactionIds, ["e2"], "e2 sits on L2, outside the group");
+    assert.equal(i3Impact.transactionIds.filter((id) => id === "e2").length, 1);
+    assert.deepEqual(idsOf(i3Impact.repayments), ["r1", "r2-s3"], "R2's payment on L2 is not the split's");
+    assert.deepEqual(idsOf(i3Impact.rows), ["p3", "lo-s3", "r1", "r2-s3", "e2"]);
+    assert.deepEqual(i3Impact.borrowerRepayments, [{ loanId: "s3", borrower: "Ana", repaidAmount: 100, paymentCount: 2 }]);
+  }
+}
+
+// I4: the overdraft check on ey's account. useSplits runs this before Delete / Revert, but the hook can't load in node,
+// so the same findOverdraft calls are mirrored here from impact.transactionIds / impact.rows (like the A14 comment
+// below, no edit to the hook). The group's rows sit on BPI (funded); ey (+20, on Cash) is the only row that can trip it:
+// Cash holds 130 − 140 + 20 = 10, so removing ey's 20 leaves Cash ₱10 short.
+{
+  const accountOf = (id, name, type) => ({ id, name, type, creditLimit: null, statementDay: null, dueDay: null, archivedAt: null });
+  const i4Accounts = [accountOf("cash", "Cash", "cash"), accountOf("bpi", "BPI", "debit")];
+  const i4Now = "2026-03-01T04:00:00.000Z";
+  const ledgerOf = (cashTopUp) => [
+    txn("bpi-in", "adjust", { accountId: "bpi", amount: 2000 }),
+    txn("cash-in", "adjust", { amount: 130 }),
+    txn("cash-out", "payment", { expenseId: "x9", amount: -140 }),
+    ...(cashTopUp > 0 ? [txn("cash-topup", "adjust", { amount: cashTopUp })] : []),
+    ...i2Txns.map((t) => ({ ...t, accountId: t.id === "ey" ? "cash" : "bpi" })),
+  ];
+  const refusals = (ledger) => {
+    const { impact: i4Impact } = impactOf({ group: i2Group, loans: [i2S1, i2L2b, i2L3], rows: ledger }, "2026-03-01");
+    const withoutEy = (rows) => rows.filter(({ id }) => id !== "ey");
+    const deleteWith = (ids) => findOverdraft({ accounts: i4Accounts, transactions: ledger, changes: [], isReplaced: ({ id }) => ids.has(id) });
+    const revertWith = (rows) => findOverdraft({ accounts: i4Accounts, transactions: ledger, changes: rows.map((row) => buildReversal(row, i4Now)) });
+    assert.ok(i4Impact.transactionIds.includes("ey"), "ey is in the impact");
+    return {
+      delete: deleteWith(new Set(i4Impact.transactionIds)),
+      revert: revertWith(i4Impact.rows),
+      deleteWithoutEy: deleteWith(new Set(withoutEy(i4Impact.rows).map(({ id }) => id))),
+      revertWithoutEy: revertWith(withoutEy(i4Impact.rows)),
+    };
+  };
+  const tight = refusals(ledgerOf(0));
+  assert.equal(tight.delete?.account.id, "cash", "Delete is refused on Cash");
+  assert.equal(tight.delete?.shortfall, 10, "Cash 10 − ey 20");
+  assert.equal(tight.revert?.account.id, "cash", "Revert is refused on Cash");
+  assert.equal(tight.revert?.shortfall, 10);
+  assert.equal(tight.deleteWithoutEy, undefined, "without ey (the pre-fix rows) Delete sails through: BPI nets +300");
+  assert.equal(tight.revertWithoutEy, undefined, "without ey Revert sails through");
+  const funded = refusals(ledgerOf(500));
+  assert.deepEqual(funded, { delete: undefined, revert: undefined, deleteWithoutEy: undefined, revertWithoutEy: undefined }, "Cash + 500 covers ey's 20");
+}
+
+// I5: a group with no expense rows (loans only) and one with no loans (category only).
+{
+  const z1 = loanOf("z1", "Ana", 200);
+  const zeroExpense = { splitGroupId: "g1", expenses: [], loans: [z1] };
+  const zeroExpenseRows = [
+    ...bystanderRows(),
+    txn("lo-z1", "loan_out", { loanId: "z1", amount: -200 }),
+    txn("zi", "loan_in", { loanId: "z1", amount: 200, repaymentId: "ZR" }),
+    txn("zx", "income", { loanId: "z1", amount: 15 }),
+  ];
+  const zeroExpenseCase = { name: "I5 zero expenses", group: zeroExpense, loans: [z1, bystanderLoan], rows: zeroExpenseRows, outside: bystanderIds };
+  impactCases.push(zeroExpenseCase);
+  const { impact: noExpenses } = impactOf(zeroExpenseCase, "2026-03-01");
+  assert.equal(noExpenses.expenseCount, 0);
+  assert.equal(noExpenses.loanCount, 1);
+  assert.deepEqual(noExpenses.payments, []);
+  assert.deepEqual(idsOf(noExpenses.loanOuts), ["lo-z1"]);
+  assert.deepEqual(idsOf(noExpenses.repayments), ["zi"]);
+  assert.deepEqual(idsOf(noExpenses.excessIncome), ["zx"]);
+  assert.deepEqual(idsOf(noExpenses.rows), ["lo-z1", "zi", "zx"], "rows are non-empty without any expense row");
+  assert.deepEqual(noExpenses.borrowerRepayments, [{ loanId: "z1", borrower: "Ana", repaidAmount: 200, paymentCount: 1 }]);
+
+  const zeroLoan = { splitGroupId: "g1", expenses: [expense1("c1", "Food", 90)], loans: [] };
+  const zeroLoanCase = {
+    name: "I5 zero loans",
+    group: zeroLoan,
+    loans: [bystanderLoan],
+    rows: [...bystanderRows(), txn("pc1", "payment", { expenseId: "c1", amount: -90 })],
+    outside: bystanderIds,
+  };
+  impactCases.push(zeroLoanCase);
+  const { impact: noLoans } = impactOf(zeroLoanCase, "2026-03-01");
+  assert.equal(noLoans.expenseCount, 1);
+  assert.equal(noLoans.loanCount, 0);
+  assert.equal(noLoans.photoCount, 0);
+  assert.deepEqual(idsOf(noLoans.payments), ["pc1"]);
+  assert.deepEqual(noLoans.loanOuts, []);
+  assert.deepEqual(noLoans.repayments, []);
+  assert.deepEqual(noLoans.excessIncome, []);
+  assert.deepEqual(noLoans.otherExcessIncome, []);
+  assert.deepEqual(noLoans.extraTransactionIds, []);
+  assert.deepEqual(noLoans.borrowerRepayments, []);
+  assert.deepEqual(noLoans.transactionIds, ["pc1"]);
+}
+
+// Invariant sweep: I1, I2, I3 and I5 under every `today` window and in both transaction orders.
+const sweepImpact = ({ name, group, loans, rows, outside }, today, isReversed) => {
+  const label = `${name} @ ${today}${isReversed ? " (reversed)" : ""}`;
+  const ordered = isReversed ? [...rows].reverse() : rows;
+  const { impact, repayments, paymentsOf: sweepPaymentsOf } = impactOf({ group, loans, rows: ordered }, today);
+  const groupLoanIds = new Set(group.loans.map(({ id }) => id));
+  const isGroupLoan = (loanId) => loanId !== null && groupLoanIds.has(loanId);
+
+  assert.deepEqual(impact.transactionIds, idsOf(impact.rows), `${label}: transactionIds are the rows' ids`);
+  assert.equal(new Set(impact.transactionIds).size, impact.transactionIds.length, `${label}: every id once`);
+  const inputIds = new Set(idsOf(rows));
+  assert.ok(impact.transactionIds.every((id) => inputIds.has(id)), `${label}: no invented rows`);
+  for (const id of outside) {
+    assert.ok(!impact.transactionIds.includes(id), `${label}: ${id} is not the split's`);
+  }
+
+  for (const repayment of repayments.filter(({ payments }) => payments.some(({ txn: payment }) => isGroupLoan(payment.loanId)))) {
+    const plan = planPaymentRemoval({
+      repayment,
+      paymentIds: repayment.payments.filter(({ txn: payment }) => isGroupLoan(payment.loanId)).map(({ txn: payment }) => payment.id),
+      repayments,
+      paymentsOf: sweepPaymentsOf,
+      today,
+    });
+    assert.ok(plan.ids.every((id) => impact.transactionIds.includes(id)), `${label}: repayment ${repayment.id}'s whole removal plan is in the impact`);
+  }
+
+  assert.deepEqual(impact.otherExcessIncome, [], `${label}: ledger D3: a real impact never has other-excess income`);
+  const excessIds = new Set(idsOf(impact.excessIncome));
+  assert.ok(impact.otherExcessIncome.every(({ id }) => !excessIds.has(id)), `${label}: excess and other excess are disjoint`);
+  assert.equal(new Set(idsOf(impact.excessIncome)).size, impact.excessIncome.length, `${label}: excessIncome is unique`);
+
+  const expectedExtras = [...impact.excessIncome, ...impact.otherExcessIncome].filter(({ loanId }) => !isGroupLoan(loanId)).map(({ id }) => id);
+  assert.deepEqual([...impact.extraTransactionIds].sort(), [...expectedExtras].sort(), `${label}: extras are exactly the excess rows off the group's loans`);
+  const extraIds = new Set(impact.extraTransactionIds);
+  assert.ok(
+    impact.rows.every(({ loanId, id }) => loanId === null || isGroupLoan(loanId) || extraIds.has(id)),
+    `${label}: no row on a loan outside the group except the extras`
+  );
+
+  // Delete's confirm and the Edit block both read "repaid" — they must agree per loan.
+  const states = splitLoanStates({ loans: group.loans, paymentsOf: sweepPaymentsOf, lentAt: "2026-01-15", today });
+  for (const state of states) {
+    const repaid = impact.borrowerRepayments.find(({ loanId }) => loanId === state.loanId);
+    assert.equal(repaid?.repaidAmount ?? 0, state.repaidTotal, `${label}: ${state.loanId} repaid agrees with splitLoanStates`);
+  }
+  assert.ok(impact.borrowerRepayments.every(({ loanId }) => states.some((state) => state.loanId === loanId)), `${label}: no repaid loan outside the group`);
+};
+for (const impactCase of impactCases) {
+  for (const today of impactWindows) {
+    sweepImpact(impactCase, today, false);
+    sweepImpact(impactCase, today, true);
+  }
+}
+assert.equal(impactCases.length, 5, "I1, I2, I3 and the two I5 groups all went through the sweep");
+
+// ---------------------------------------------------------------- Confirm copy (A8, A9, A10): M1-M5 and the extractions
+const EM_DASH = "\u2014";
+const accountNameOf = (id) => ({ cash: "Cash", bpi: "BPI Savings" })[id];
+const messagesOf = (impact) => ({
+  delete: deleteSplitMessage({ impact, accountNameOf }),
+  revert: revertSplitMessage({ impact, accountNameOf }),
+});
+const noEmDash = (message, label) => assert.ok(!message.includes(EM_DASH), `${label}: no em-dash in "${message}"`);
+const msgImpact = (extra = {}) => ({
+  expenseCount: 0,
+  loanCount: 0,
+  photoCount: 0,
+  borrowerRepayments: [],
+  excessIncome: [],
+  otherExcessIncome: [],
+  ...extra,
+});
+const repaid = (loanId, borrower, repaidAmount, paymentCount) => ({ loanId, borrower, repaidAmount, paymentCount });
+const cashIncome = (id, amount, accountId = "cash") => txn(id, "income", { accountId, amount });
+const HISTORY = "Everything stays in the account history, marked as reverted.";
+
+// M1-M5, whole strings (design § Exact copy), Delete then Revert.
+const copyCases = [
+  {
+    name: "M1 category only (0 people)",
+    impact: msgImpact({ expenseCount: 2 }),
+    delete: "This split and its 2 expenses are removed, and account balances go back.",
+    revert: `This split and its 2 expenses are reverted, and account balances go back. ${HISTORY}`,
+  },
+  {
+    name: "M2 no repayments",
+    impact: msgImpact({ expenseCount: 1, loanCount: 2 }),
+    delete: "This split and its 1 expense and 2 loans are removed, and account balances go back.",
+    revert: `This split and its 1 expense and 2 loans are reverted, and account balances go back. ${HISTORY}`,
+  },
+  {
+    name: "M3 loans only (0 expenses), one repayment, own income, 1 photo",
+    impact: msgImpact({
+      loanCount: 2,
+      borrowerRepayments: [repaid("l1", "Ana", 300, 1)],
+      excessIncome: [cashIncome("inc", 20)],
+      photoCount: 1,
+    }),
+    delete:
+      "This split and its 2 loans are removed, and account balances go back. The repayment goes with it: ₱300.00 from Ana. " +
+      "₱20.00 overpayment income comes out of Cash. 1 loan photo is deleted.",
+    revert:
+      "This split and its 2 loans are reverted, and account balances go back. The repayment is reverted too: ₱300.00 from Ana. " +
+      `₱20.00 overpayment income comes out of Cash. ${HISTORY}`,
+  },
+  {
+    name: "M4 everything (own income on two accounts, income from another payment, 2 photos)",
+    impact: msgImpact({
+      expenseCount: 1,
+      loanCount: 2,
+      borrowerRepayments: [repaid("l1", "Ana", 1500, 2), repaid("l2", "Ben", 150, 1)],
+      excessIncome: [cashIncome("inc-a", 20), cashIncome("inc-b", 30, "bpi")],
+      otherExcessIncome: [cashIncome("inc-o", 10)],
+      photoCount: 2,
+    }),
+    delete:
+      "This split and its 1 expense and 2 loans are removed, and account balances go back. " +
+      "The repayments go with it: ₱1,500.00 from Ana and ₱150.00 from Ben. " +
+      "₱50.00 overpayment income comes out of Cash and BPI Savings. " +
+      "₱10.00 overpayment income from another payment comes out of Cash. 2 loan photos are deleted.",
+    revert:
+      "This split and its 1 expense and 2 loans are reverted, and account balances go back. " +
+      "The repayments are reverted too: ₱1,500.00 from Ana and ₱150.00 from Ben. " +
+      "₱50.00 overpayment income comes out of Cash and BPI Savings. " +
+      `₱10.00 overpayment income from another payment comes out of Cash. ${HISTORY}`,
+  },
+  {
+    name: "M5 one borrower, two payments",
+    impact: msgImpact({ expenseCount: 1, loanCount: 1, borrowerRepayments: [repaid("l1", "Ana", 300, 2)] }),
+    delete:
+      "This split and its 1 expense and 1 loan are removed, and account balances go back. The repayments go with it: ₱300.00 from Ana.",
+    revert:
+      "This split and its 1 expense and 1 loan are reverted, and account balances go back. " +
+      `The repayments are reverted too: ₱300.00 from Ana. ${HISTORY}`,
+  },
+];
+for (const { name, impact, delete: expectedDelete, revert: expectedRevert } of copyCases) {
+  const messages = messagesOf(impact);
+  assert.equal(messages.delete, expectedDelete, `${name}: Delete`);
+  assert.equal(messages.revert, expectedRevert, `${name}: Revert`);
+  noEmDash(messages.delete, `${name}: Delete`);
+  noEmDash(messages.revert, `${name}: Revert`);
+}
+assert.equal(copyCases.length, 5, "M1 to M5, both helpers");
+
+// Only M4 carries income from another payment; M3 has no expense rows, M1 has no people.
+assert.deepEqual(
+  copyCases.filter(({ impact }) => impact.otherExcessIncome.length > 0).map(({ name }) => name.slice(0, 2)),
+  ["M4"]
+);
+assert.equal(copyCases[2].impact.expenseCount, 0, "M3 is loans only");
+assert.equal(copyCases[0].impact.loanCount, 0, "M1 has no loans, so no people");
+
+// Edge shapes the table doesn't list. A group is never empty; the "rows" lead is only a fallback.
+assert.equal(
+  deleteSplitMessage({ impact: msgImpact(), accountNameOf }),
+  "This split and its rows are removed, and account balances go back.",
+  "no rows at all falls back to 'rows' rather than printing a blank"
+);
+assert.equal(
+  deleteSplitMessage({ impact: msgImpact({ loanCount: 1, photoCount: 1 }), accountNameOf }),
+  "This split and its 1 loan are removed, and account balances go back. 1 loan photo is deleted.",
+  "a single photo reads 'is deleted'"
+);
+assert.equal(
+  deleteSplitMessage({ impact: msgImpact({ loanCount: 1, photoCount: 3 }), accountNameOf }),
+  "This split and its 1 loan are removed, and account balances go back. 3 loan photos are deleted.",
+  "several photos read 'are deleted'"
+);
+assert.equal(
+  revertSplitMessage({ impact: msgImpact({ loanCount: 1, photoCount: 3 }), accountNameOf }),
+  `This split and its 1 loan are reverted, and account balances go back. ${HISTORY}`,
+  "Revert never mentions photos: they stay"
+);
+assert.equal(
+  deleteSplitMessage({
+    impact: msgImpact({ expenseCount: 1, otherExcessIncome: [cashIncome("o1", 10), cashIncome("o2", 5.5, "bpi")] }),
+    accountNameOf,
+  }),
+  "This split and its 1 expense are removed, and account balances go back. " +
+    "₱15.50 overpayment income from another payment comes out of Cash and BPI Savings.",
+  "income from another payment alone (no own income, no repayments)"
+);
+assert.equal(
+  deleteSplitMessage({
+    impact: msgImpact({
+      expenseCount: 1,
+      borrowerRepayments: [repaid("l1", "Ana", 100, 1), repaid("l2", "Ben", 50, 1), repaid("l3", "Cy", 25, 1)],
+    }),
+    accountNameOf,
+  }),
+  "This split and its 1 expense are removed, and account balances go back. " +
+    "The repayments go with it: ₱100.00 from Ana, ₱50.00 from Ben and ₱25.00 from Cy.",
+  "two borrowers with one payment each are plural; three names are comma-joined"
+);
+
+// Invariants over every combination of the impact's parts, against an expected message composed from literal pieces
+// (so a clause dropped, duplicated or reordered fails here even when no M row lists that combination).
+const leadParts = { "1,0": "1 expense", "2,0": "2 expenses", "0,1": "1 loan", "0,2": "2 loans", "1,1": "1 expense and 1 loan", "2,2": "2 expenses and 2 loans", "1,2": "1 expense and 2 loans", "2,1": "2 expenses and 1 loan" };
+const repaidVariants = [
+  { repayments: [], text: null, plural: false },
+  { repayments: [repaid("l1", "Ana", 300, 1)], text: "₱300.00 from Ana", plural: false },
+  { repayments: [repaid("l1", "Ana", 300, 2)], text: "₱300.00 from Ana", plural: true },
+  { repayments: [repaid("l1", "Ana", 300, 1), repaid("l2", "Ben", 1150.5, 1)], text: "₱300.00 from Ana and ₱1,150.50 from Ben", plural: true },
+];
+const ownVariants = [
+  { rows: [], text: null },
+  { rows: [cashIncome("o1", 20)], text: "₱20.00 overpayment income comes out of Cash." },
+  { rows: [cashIncome("o1", 20), cashIncome("o2", 30, "bpi"), cashIncome("o3", 0.5)], text: "₱50.50 overpayment income comes out of Cash and BPI Savings." },
+];
+const otherVariants = [
+  { rows: [], text: null },
+  { rows: [cashIncome("x1", 10)], text: "₱10.00 overpayment income from another payment comes out of Cash." },
+];
+let copySweepCount = 0;
+for (const [counts, parts] of Object.entries(leadParts)) {
+  const [expenseCount, loanCount] = counts.split(",").map(Number);
+  for (const { repayments, text, plural } of repaidVariants) {
+    for (const own of ownVariants) {
+      for (const other of otherVariants) {
+        for (const photoCount of [0, 1, 2]) {
+          const impact = msgImpact({
+            expenseCount,
+            loanCount,
+            borrowerRepayments: repayments,
+            excessIncome: own.rows,
+            otherExcessIncome: other.rows,
+            photoCount,
+          });
+          const label = `copy sweep ${counts} / ${text} / ${own.text} / ${other.text} / ${photoCount} photos`;
+          const income = [own.text, other.text].filter((sentence) => sentence !== null);
+          const expectedFor = ({ verb, repaidLead, closing }) =>
+            [
+              `This split and its ${parts} are ${verb}, and account balances go back.`,
+              ...(text === null ? [] : [`${repaidLead}: ${text}.`]),
+              ...income,
+              ...(closing === null ? [] : [closing]),
+            ].join(" ");
+          const photoClosing = photoCount === 0 ? null : `${photoCount} loan ${photoCount === 1 ? "photo is" : "photos are"} deleted.`;
+          const messages = messagesOf(impact);
+          assert.equal(
+            messages.delete,
+            expectedFor({ verb: "removed", repaidLead: plural ? "The repayments go with it" : "The repayment goes with it", closing: photoClosing }),
+            `${label}: Delete`
+          );
+          assert.equal(
+            messages.revert,
+            expectedFor({ verb: "reverted", repaidLead: plural ? "The repayments are reverted too" : "The repayment is reverted too", closing: HISTORY }),
+            `${label}: Revert`
+          );
+          noEmDash(messages.delete, `${label}: Delete`);
+          noEmDash(messages.revert, `${label}: Revert`);
+          assert.ok(!messages.revert.toLowerCase().includes("photo"), `${label}: Revert never mentions photos`);
+          assert.ok(!/ {2}|\.\./.test(messages.delete + messages.revert), `${label}: no doubled space or full stop`);
+          copySweepCount += 1;
+        }
+      }
+    }
+  }
+}
+assert.equal(copySweepCount, 8 * 4 * 3 * 2 * 3, "every combination ran");
+
+// Real impacts (I1-I5, every window and order) read through the same helpers: counts in the lead, every repaid amount
+// and borrower named, never "from another payment" (ledger D3), no em-dash.
+for (const impactCase of impactCases) {
+  for (const today of impactWindows) {
+    const { impact } = impactOf(impactCase, today);
+    const label = `${impactCase.name} @ ${today}`;
+    const messages = messagesOf(impact);
+    const parts = countsLabel([
+      { count: impact.expenseCount, singular: "expense", plural: "expenses" },
+      { count: impact.loanCount, singular: "loan", plural: "loans" },
+    ]);
+    assert.ok(messages.delete.startsWith(`This split and its ${parts} are removed, and account balances go back.`), `${label}: Delete lead`);
+    assert.ok(messages.revert.startsWith(`This split and its ${parts} are reverted, and account balances go back.`), `${label}: Revert lead`);
+    assert.ok(messages.revert.endsWith(HISTORY), `${label}: Revert ends with the history sentence`);
+    for (const { repaidAmount, borrower } of impact.borrowerRepayments) {
+      const named = `${formatAmount(repaidAmount)} from ${borrower}`;
+      assert.ok(messages.delete.includes(named) && messages.revert.includes(named), `${label}: names ${named}`);
+    }
+    assert.equal(messages.delete.includes("overpayment income comes out of"), impact.excessIncome.length > 0, `${label}: own income clause`);
+    assert.ok(!messages.delete.includes(OTHER_PAYMENT_INCOME) && !messages.revert.includes(OTHER_PAYMENT_INCOME), `${label}: no other-payment income`);
+    noEmDash(messages.delete, `${label}: Delete`);
+    noEmDash(messages.revert, `${label}: Revert`);
+  }
+}
+
+// The extractions, pinned directly. The loan wording that consumes them stays pinned by scripts/loan-check.mjs.
+assert.equal(joinNames([]), "");
+assert.equal(joinNames(["A"]), "A");
+assert.equal(joinNames(["A", "B"]), "A and B");
+assert.equal(joinNames(["A", "B", "C"]), "A, B and C");
+assert.equal(joinNames(["A", "B", "C", "D"]), "A, B, C and D");
+
+const countParts = (expenses, loans) => [
+  { count: expenses, singular: "expense", plural: "expenses" },
+  { count: loans, singular: "loan", plural: "loans" },
+];
+assert.equal(countsLabel(countParts(1, 0)), "1 expense", "a zero part is dropped");
+assert.equal(countsLabel(countParts(0, 2)), "2 loans", "a zero first part is dropped too");
+assert.equal(countsLabel(countParts(2, 1)), "2 expenses and 1 loan", "two parts, in order, singular and plural");
+assert.equal(countsLabel(countParts(0, 0)), null, "all zero is null");
+assert.equal(countsLabel([]), null, "no parts is null");
+
+const bothAccounts = [cashIncome("c1", 20), cashIncome("b1", 30, "bpi")];
+assert.equal(overpaymentOutClause({ removed: bothAccounts, accountNameOf }), "₱50.00 overpayment income comes out of Cash and BPI Savings");
+assert.equal(
+  overpaymentOutClause({ removed: bothAccounts, accountNameOf, income: OTHER_PAYMENT_INCOME }),
+  "₱50.00 overpayment income from another payment comes out of Cash and BPI Savings"
+);
+assert.equal(overpaymentOutClause({ removed: [], accountNameOf }), undefined);
+assert.equal(overpaymentOutClause({ removed: [], accountNameOf, income: OTHER_PAYMENT_INCOME }), undefined);
+assert.equal(
+  overpaymentOutClause({ removed: [cashIncome("c1", 0.1), cashIncome("c2", 0.2)], accountNameOf }),
+  "₱0.30 overpayment income comes out of Cash",
+  "the total is rounded to 2 places and an account is named once"
+);
+
+assert.equal(otherIncomeClause({ others: [], accountNameOf }), undefined);
+assert.equal(otherIncomeClause({ accountNameOf }), undefined, "no `others` (pre-A3 loan fixtures) is still undefined");
+assert.equal(
+  otherIncomeClause({ others: bothAccounts, accountNameOf }),
+  overpaymentOutClause({ removed: bothAccounts, accountNameOf, income: OTHER_PAYMENT_INCOME }),
+  "otherIncomeClause is overpaymentOutClause with the other-payment wording"
+);
+assert.equal(otherIncomeClause({ others: bothAccounts, accountNameOf }), "₱50.00 overpayment income from another payment comes out of Cash and BPI Savings");
 
 // ---------------------------------------------------------------- Reconstruct (A7)
 const reconstructed = (expenses, loans) => reconstructSplit({ splitGroupId: "g1", expenses, loans });

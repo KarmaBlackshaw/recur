@@ -3,7 +3,7 @@ import { canChangeLoan } from "@/utils/loans/canChangeLoan";
 import { allocateShares } from "@/utils/splits/allocateShares";
 import { toSplitIssues } from "@/utils/splits/splitErrorMessage";
 import { splitLoanStates } from "@/utils/splits/splitLoanStates";
-import type { AccountTransaction, TSplitDraft, TSplitError, TSplitGroup, TSplitIssue, TSplitOptions } from "@/types";
+import type { AccountTransaction, TSplitDraft, TSplitError, TSplitGroup, TSplitIssue } from "@/types";
 
 const day = (value: string) => dayjs(value).format("YYYY-MM-DD");
 
@@ -13,13 +13,11 @@ export function checkSplitEdit({
   draft,
   paymentsOf,
   today,
-  options,
 }: {
   group: TSplitGroup;
   draft: TSplitDraft;
   paymentsOf: (loanId: string) => AccountTransaction[];
   today: string;
-  options?: TSplitOptions;
 }): TSplitIssue[] {
   const states = splitLoanStates({ loans: group.loans, paymentsOf, lentAt: draft.paidDate, today });
   const shares = allocateShares({ total: draft.total, owner: draft.owner, people: draft.people });
@@ -50,12 +48,10 @@ export function checkSplitEdit({
     }
   });
 
-  if (options?.allowRemovingRepaidBorrower !== true) {
-    for (const state of states) {
-      const isKept = draft.people.some((person) => person.loanId === state.loanId);
-      if (state.repayments.length > 0 && !isKept) {
-        errors.push({ kind: "repaidBorrowerRemoved", loanId: state.loanId, borrower: state.borrower });
-      }
+  for (const state of states) {
+    const isKept = draft.people.some((person) => person.loanId === state.loanId);
+    if (state.repayments.length > 0 && !isKept) {
+      errors.push({ kind: "repaidBorrowerRemoved", loanId: state.loanId, borrower: state.borrower });
     }
   }
 

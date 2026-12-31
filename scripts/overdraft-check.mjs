@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
-import { findOverdraft } from "../utils/accounts/findOverdraft.ts";
-import { loanOutChanges } from "../utils/loans/loanOutChanges.ts";
+import { registerHooks } from "node:module";
+
+const root = new URL("../", import.meta.url);
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return nextResolve(new URL(`${specifier.slice(2)}.ts`, root).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { loanOutChanges } = await import("../utils/loans/loanOutChanges.ts");
 
 const accounts = [
   { id: "bpi", name: "BPI", type: "debit" },

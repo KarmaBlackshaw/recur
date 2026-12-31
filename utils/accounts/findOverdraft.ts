@@ -1,3 +1,4 @@
+import { toCents } from "@/utils/accounts/toCents";
 import type { Account, AccountTransaction } from "@/types";
 
 export interface TBalanceChange {
@@ -16,8 +17,6 @@ interface TFindOverdraftOptions {
   changes: TBalanceChange[];
   isReplaced?: (transaction: AccountTransaction) => boolean;
 }
-
-const toCents = (amount: number) => Math.round(amount * 100);
 
 // Debit and cash accounts can't go below zero. Only a change that lowers a balance is checked, so an account
 // that's already overdrawn can still be topped up. Credit cards are never overdrawn.

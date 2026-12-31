@@ -18,7 +18,9 @@ import { deleteLoanPhotos } from "@/utils/loanPhotos/deleteLoanPhotos";
 import { remove as removeTransactions, updateLoanPayment, type TLoanExcessWrite } from "@/db/accountTransactions";
 import { useAccounts } from "@/context/AccountContext";
 import { buildReversal } from "@/utils/reversals/buildReversal";
-import { summarizeLoan, type TLoanSummary } from "@/utils/loans/summarizeLoan";
+import type { TLoanSummary } from "@/utils/loans/summarizeLoan";
+import { isLoanPaymentOf } from "@/utils/loans/isLoanPaymentOf";
+import { loanSummaries } from "@/utils/loans/loanSummaries";
 import { loanOutChanges } from "@/utils/loans/loanOutChanges";
 import { isLoanOutOf } from "@/utils/loans/isLoanOutOf";
 import { maxPaymentOn } from "@/utils/loans/maxPaymentOn";
@@ -59,7 +61,11 @@ function reducer(state: State, action: Action): State {
 
 interface LoanContextValue {
   loans: Loan[];
+  // Every loan, reverted ones included.
+  allLoans: Loan[];
   isLoading: boolean;
+  // The YYYY-MM-DD `summaries` was computed with.
+  today: string;
   summaries: Record<string, TLoanSummary<AccountTransaction>>;
   paymentsOf: (loanId: string) => AccountTransaction[];
   incomeOf: (loanId: string) => AccountTransaction[];
@@ -123,7 +129,7 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const paymentsOf = useCallback(
-    (loanId: string) => accounts.transactions.filter((t) => t.loanId === loanId && t.kind === "loan_in"),
+    (loanId: string) => accounts.transactions.filter(isLoanPaymentOf(loanId)),
     [accounts.transactions]
   );
 
@@ -142,13 +148,10 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
 
   const today = dayjs(useToday()).format("YYYY-MM-DD");
 
-  const summaries = useMemo(() => {
-    const map: Record<string, TLoanSummary<AccountTransaction>> = {};
-    for (const loan of activeLoans) {
-      map[loan.id] = summarizeLoan({ loan, payments: paymentsOf(loan.id), today });
-    }
-    return map;
-  }, [activeLoans, paymentsOf, today]);
+  const summaries = useMemo(
+    () => loanSummaries({ loans: activeLoans, transactions: accounts.transactions, today }),
+    [activeLoans, accounts.transactions, today]
+  );
 
   const repayments = useMemo(
     () => groupRepayments({ transactions: accounts.transactions, loans: activeLoans, summaries }),
@@ -375,7 +378,9 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(
     () => ({
       loans: activeLoans,
+      allLoans: state.loans,
       isLoading: state.isLoading,
+      today,
       summaries,
       paymentsOf,
       incomeOf,
@@ -399,7 +404,9 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       activeLoans,
+      state.loans,
       state.isLoading,
+      today,
       summaries,
       paymentsOf,
       incomeOf,

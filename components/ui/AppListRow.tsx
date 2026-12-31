@@ -45,7 +45,8 @@ interface AppListRowProps {
   accessory?: FeatherIconName;
   isMuted?: boolean;
   onPress?: () => void;
-  accessibilityLabel: string;
+  accessibilityLabel?: string;
+  testID?: string;
   accessibilityHint?: string;
   accessibilityActions?: TouchableOpacityProps["accessibilityActions"];
   onAccessibilityAction?: TouchableOpacityProps["onAccessibilityAction"];
@@ -66,6 +67,7 @@ export function AppListRow({
   isMuted = false,
   onPress,
   accessibilityLabel,
+  testID,
   accessibilityHint,
   accessibilityActions,
   onAccessibilityAction,
@@ -110,11 +112,12 @@ export function AppListRow({
   );
 
   return !onPress ? (
-    <View accessible accessibilityLabel={accessibilityLabel}>
+    <View testID={testID} {...(accessibilityLabel != null && { accessible: true, accessibilityLabel })}>
       {body}
     </View>
   ) : (
     <TouchableOpacity
+      testID={testID}
       activeOpacity={0.7}
       onPress={onPress}
       accessibilityRole="button"

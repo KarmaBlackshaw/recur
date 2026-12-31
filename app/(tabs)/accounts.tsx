@@ -10,6 +10,7 @@ import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { useAccounts } from "@/context/AccountContext";
 import { AccountCard } from "@/components/accounts/AccountCard";
+import { HideAmountsToggle, headerToggleClass } from "@/components/accounts/HideAmountsToggle";
 import { NetWorthHero } from "@/components/accounts/NetWorthHero";
 import { BandHeader } from "@/components/BandHeader";
 import { EmptyState } from "@/components/EmptyState";
@@ -24,12 +25,6 @@ const GROUP_BY_BANK_PREFERENCE = "accountsGroupByBank";
 
 function openAddAccount() {
   router.push("/account/edit");
-}
-
-function headerButtonClass(isOn: boolean) {
-  return isOn
-    ? "size-11 items-center justify-center rounded-full bg-primary/20"
-    : "size-11 items-center justify-center rounded-full";
 }
 
 function AccountRows({
@@ -131,7 +126,12 @@ export default function AccountsScreen() {
     archivedAccounts.length > 0 ? (
       <ArchivedAccounts accounts={archivedAccounts} numColumns={numColumns} isAmountHidden={isAmountHidden} />
     ) : undefined;
-  const netWorthHero = <NetWorthHero isAmountHidden={isAmountHidden} />;
+  const netWorthHero = (
+    <NetWorthHero
+      isAmountHidden={isAmountHidden}
+      onHistoryPress={() => router.push(`/net-worth?hidden=${isAmountHidden}`)}
+    />
+  );
 
   if (isLoading) {
     return (
@@ -147,17 +147,11 @@ export default function AccountsScreen() {
         <AppText variant="display">Accounts</AppText>
         {accounts.length > 0 && (
           <View className="flex-row items-center">
-            <TouchableOpacity onPress={toggleAmountHidden} activeOpacity={0.7} className={headerButtonClass(!isAmountHidden)}>
-              <Feather
-                name={isAmountHidden ? "eye-off" : "eye"}
-                size={22}
-                color={isAmountHidden ? colors.text : colors.secondary}
-              />
-            </TouchableOpacity>
+            <HideAmountsToggle isHidden={isAmountHidden} onToggle={toggleAmountHidden} testID="accounts-eye-toggle" />
             <TouchableOpacity
               onPress={toggleGroupByBank}
               activeOpacity={0.7}
-              className={headerButtonClass(isGroupedByBank)}
+              className={headerToggleClass(isGroupedByBank)}
               accessibilityRole="switch"
               accessibilityState={{ checked: isGroupedByBank }}
               accessibilityLabel="Group by bank"

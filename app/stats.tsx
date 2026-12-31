@@ -8,6 +8,7 @@ import { sumBy } from "@/utils/collections";
 import { useExpenses } from "@/context/ExpenseContext";
 import { EmptyState } from "@/components/EmptyState";
 import { PeriodNavigator } from "@/components/PeriodNavigator";
+import { SavingsRateLine } from "@/components/stats/SavingsRateLine";
 import { StatsTrendView } from "@/components/stats/StatsTrendView";
 import { AppDonutChart } from "@/components/ui/AppDonutChart";
 import { AppListRow } from "@/components/ui/AppListRow";
@@ -22,6 +23,7 @@ import { countLabel } from "@/utils/countLabel";
 import { isInPeriod } from "@/utils/dateHelpers";
 import { formatAmount } from "@/utils/formatAmount";
 import type { TCategorySpend } from "@/utils/stats/categoryBreakdown";
+import { savingsRate } from "@/utils/stats/savingsRate";
 import { useActivityFeed } from "@/utils/useActivityFeed";
 import { useSetState } from "@/utils/useSetState";
 import type { FeatherIconName, MoneyFlow, Period, StatsView } from "@/types";
@@ -94,9 +96,12 @@ export default function StatsScreen() {
   const rows = type === "income" ? incomeRows : expenseRows;
   const copy = COPY[type];
   const total = sumBy(rows, "amount");
+  const incomeTotal = sumBy(incomeRows, "amount");
+  const expenseTotal = sumBy(expenseRows, "amount");
+  const rate = savingsRate({ income: incomeTotal, spending: expenseTotal });
   const typeTabs: TUnderlineTab<MoneyFlow>[] = [
-    { label: "Income", detail: formatAmount(sumBy(incomeRows, "amount")), value: "income" },
-    { label: "Expenses", detail: formatAmount(sumBy(expenseRows, "amount")), value: "expenses" },
+    { label: "Income", detail: formatAmount(incomeTotal), value: "income" },
+    { label: "Expenses", detail: formatAmount(expenseTotal), value: "expenses" },
   ];
   const rest = rows.slice(chartHues.length);
   const segments = [
@@ -170,6 +175,7 @@ export default function StatsScreen() {
       {view === "donut" ? (
         <>
           <AppUnderlineTabs tabs={typeTabs} value={type} onChange={(type) => setSelected({ type })} className="mt-1" />
+          {rate != null && <SavingsRateLine percent={rate} />}
 
           <FlatList
             data={rows}

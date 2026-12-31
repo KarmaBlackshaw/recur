@@ -66,6 +66,137 @@ function areaPath(points: TLinePoint[], baselineY: number): string {
   return `M${points[0].x},${baselineY}${edge}L${points[points.length - 1].x},${baselineY}Z`;
 }
 
+export interface TEndLabel {
+  x: number;
+  y: number;
+  anchor: "start" | "end";
+}
+
+export interface TTickPlacement {
+  x: number;
+  anchor: "start" | "middle" | "end";
+}
+
+interface TEndLabelOptions {
+  text: string;
+  points: TLinePoint[];
+  width: number;
+  height: number;
+  topGutter: number;   // Room above the plot that the label may use.
+  fontSize: number;
+  gap: number;
+}
+
+interface TTickOptions {
+  text: string;
+  x: number;
+  width: number;
+  fontSize: number;
+}
+
+interface TYSpan {
+  min: number;
+  max: number;
+}
+
+const LABEL_CHAR_WIDTH = 0.65;   // Average glyph width as a share of the font size, for the bold label face.
+const TICK_CHAR_HALF_WIDTH = 0.35;
+const LABEL_DESCENT = 2;
+const LINE_PAD = 3;   // The 2px stroke plus a little breathing room.
+const BELOW_ASCENT = 0.8;
+
+// The vertical span of every segment, clipped to the horizontal range [xMin, xMax].
+function spansWithin(points: TLinePoint[], xMin: number, xMax: number): TYSpan[] {
+  const spans: TYSpan[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const from = points[i - 1];
+    const to = points[i];
+    if (to.x < xMin || from.x > xMax) {
+      continue;
+    }
+    const dx = to.x - from.x;
+    const yAt = (x: number) => (dx === 0 ? from.y : from.y + ((to.y - from.y) * (x - from.x)) / dx);
+    const yStart = yAt(Math.max(from.x, xMin));
+    const yEnd = yAt(Math.min(to.x, xMax));
+    const ys = dx === 0 ? [from.y, to.y] : [yStart, yEnd];
+    spans.push({ min: Math.min(...ys), max: Math.max(...ys) });
+  }
+  return spans;
+}
+
+// Where to draw the end-of-line value label: right of the last dot when it fits, otherwise right-aligned to it and
+// kept clear of the line itself, above or below the dot, whichever side the line isn't on.
+export function placeEndLabel({ text, points, width, height, topGutter, fontSize, gap }: TEndLabelOptions): TEndLabel {
+  const last = points[points.length - 1];
+  const previous = points[points.length - 2];
+  const textWidth = text.length * fontSize * LABEL_CHAR_WIDTH;
+  if (last.x + gap + textWidth <= width) {
+    return { x: last.x + gap, y: last.y + fontSize / 3, anchor: "start" };
+  }
+
+  const spans = spansWithin(points, Math.max(0, last.x - textWidth), last.x);
+  const lineMinY = Math.min(last.y, ...spans.map(({ min }) => min));
+  const lineMaxY = Math.max(last.y, ...spans.map(({ max }) => max));
+
+  const overlapAmount = (y: number) =>
+    spans.reduce((sum, { min, max }) => {
+      const top = Math.max(y - fontSize, min - LINE_PAD);
+      const bottom = Math.min(y + LABEL_DESCENT, max + LINE_PAD);
+      return sum + Math.max(0, bottom - top);
+    }, 0);
+  const isClear = (y: number) => overlapAmount(y) === 0;
+  const fitsAbove = (y: number) => y - fontSize >= -topGutter;
+  const fitsBelow = (y: number) => y <= height;
+
+  const aboveY = last.y - gap;
+  const belowY = last.y + gap + fontSize * BELOW_ASCENT;
+  const isAboveClear = fitsAbove(aboveY) && isClear(aboveY);
+  const isBelowClear = fitsBelow(belowY) && isClear(belowY);
+
+  const pickY = (): number => {
+    if (isAboveClear && isBelowClear) {
+      return previous != null && previous.y < last.y ? belowY : aboveY;
+    }
+    if (isAboveClear) {
+      return aboveY;
+    }
+    if (isBelowClear) {
+      return belowY;
+    }
+    // Both sides touch the line: push past all of it, on whichever side is nearer.
+    const aboveAllY = Math.min(last.y, lineMinY) - gap;
+    const belowAllY = Math.max(last.y, lineMaxY) + gap + fontSize * BELOW_ASCENT;
+    const pushed = [fitsAbove(aboveAllY) ? aboveAllY : undefined, fitsBelow(belowAllY) ? belowAllY : undefined].filter(
+      (y): y is number => y !== undefined
+    );
+    if (pushed.length > 0) {
+      return pushed.reduce((best, y) => (Math.abs(y - last.y) < Math.abs(best - last.y) ? y : best));
+    }
+    // A spike fills the whole plot: take the side that crosses the line least.
+    const open = [fitsAbove(aboveY) ? aboveY : undefined, fitsBelow(belowY) ? belowY : undefined].filter(
+      (y): y is number => y !== undefined
+    );
+    if (open.length > 0) {
+      return open.reduce((best, y) => (overlapAmount(y) < overlapAmount(best) ? y : best));
+    }
+    return -topGutter + fontSize;
+  };
+
+  return { x: last.x, y: pickY(), anchor: "end" };
+}
+
+// Where to draw an x-axis tick label: centred on its slot, or pinned to the edge it would otherwise spill past.
+export function placeTick({ text, x, width, fontSize }: TTickOptions): TTickPlacement {
+  const half = text.length * fontSize * TICK_CHAR_HALF_WIDTH;
+  if (x - half < 0) {
+    return { x: 0, anchor: "start" };
+  }
+  if (x + half > width) {
+    return { x: width, anchor: "end" };
+  }
+  return { x, anchor: "middle" };
+}
+
 // Geometry for a straight-segment line chart of `values`, with the area on each side of `baseline` split exactly
 // where the line crosses it.
 export function layoutLine({ values, slots, width, height, inset, baseline = 0 }: TLayoutLineOptions): TLineLayout {

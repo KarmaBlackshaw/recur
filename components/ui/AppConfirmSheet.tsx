@@ -5,6 +5,7 @@ import { AppButton } from "@/components/ui/AppButton";
 
 export interface AppConfirmSheetRef {
   ask: () => Promise<boolean>;
+  dismiss: (afterDismiss?: () => void) => void;
 }
 
 interface Props {
@@ -37,6 +38,7 @@ export const AppConfirmSheet = forwardRef<AppConfirmSheetRef, Props>(function Ap
         sheetRef.current?.present();
       });
     },
+    dismiss: (afterDismiss) => sheetRef.current?.dismiss(afterDismiss),
   }));
 
   function confirm() {
@@ -60,8 +62,18 @@ export const AppConfirmSheet = forwardRef<AppConfirmSheetRef, Props>(function Ap
       <View className="px-4 pb-4">
         {children}
         <View className="mt-4 gap-2">
-          <AppButton label={confirmLabel} onPress={confirm} disabled={isConfirmDisabled} />
-          <AppButton label="Cancel" variant="ghost" onPress={() => sheetRef.current?.dismiss()} />
+          <AppButton
+            label={confirmLabel}
+            onPress={confirm}
+            disabled={isConfirmDisabled}
+            testID="confirm-sheet-confirm-button"
+          />
+          <AppButton
+            label="Cancel"
+            variant="ghost"
+            onPress={() => sheetRef.current?.dismiss()}
+            testID="confirm-sheet-cancel-button"
+          />
         </View>
       </View>
     </AppBottomSheet>

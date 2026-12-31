@@ -256,3 +256,23 @@ export interface TransferTemplate {
 }
 
 export type TransferTemplateInput = Omit<TransferTemplate, "id" | "createdAt">;
+
+export interface NetWorth {
+  assets: number;
+  lent: number;
+  owed: number;
+  net: number;
+}
+
+export interface TDayCheckpoint {
+  at: number;    // epoch ms of the last ms of a local day
+  day: string;   // YYYY-MM-DD of that day
+}
+
+export type TNetWorthRange = "6m" | "12m" | "all";
+
+export interface TNetWorthPoint extends NetWorth {
+  key: string;       // YYYY-MM of the month this point closes (today's month for the last point)
+  date: Date;        // local endOf("month") for a month-end; start of today for the last point
+  isToday: boolean;
+}

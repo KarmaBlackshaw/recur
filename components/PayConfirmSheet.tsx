@@ -4,6 +4,7 @@ import Feather from "@expo/vector-icons/Feather";
 import dayjs from "dayjs";
 import type { PayTarget } from "@/components/PaySheet";
 import { AccountLogo } from "@/components/accounts/AccountLogo";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { AppConfirmSheet, type AppConfirmSheetRef } from "@/components/ui/AppConfirmSheet";
 import { AppHeroCard } from "@/components/ui/AppHeroCard";
 import { AppText } from "@/components/ui/AppText";
@@ -12,20 +13,31 @@ import { useExpenses } from "@/context/ExpenseContext";
 import { DELETED_ACCOUNT } from "@/constants/accounts";
 import { DEFAULT_CARD_COLOR } from "@/constants/cardColors";
 import { colors } from "@/constants/theme";
-import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
+import type { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { useTransferInReceipt } from "@/utils/accounts/useTransferInFlow";
 import { formatDaysLate, getDueDateForMonth, isOverdueOn } from "@/utils/dateHelpers";
+import type { BillProgress } from "@/utils/expenses/billProgress";
 import { expenseTitle } from "@/utils/expenseHelpers";
+import { payConfirmCheck, type TPayConfirmCheck } from "@/utils/expenses/payConfirmCheck";
 import { formatAmount } from "@/utils/formatAmount";
 
 export interface PayConfirmSheetRef {
   ask: (target: PayTarget) => Promise<boolean>;
 }
 
-export const PayConfirmSheet = forwardRef<PayConfirmSheetRef>(function PayConfirmSheet(_props, ref) {
+interface Props {
+  onTransferIn: (target: PayTarget, overdraft: OverdraftError, sourceId: string) => void;
+  transferInId?: string | null;
+}
+
+export const PayConfirmSheet = forwardRef<PayConfirmSheetRef, Props>(function PayConfirmSheet(
+  { onTransferIn, transferInId },
+  ref
+) {
   const confirmRef = useRef<AppConfirmSheetRef>(null);
   const [target, setTarget] = useState<PayTarget | null>(null);
   const { getBillProgress } = useExpenses();
-  const { accounts, activeAccounts } = useAccounts();
+  const { accounts, activeAccounts, overdraftError } = useAccounts();
 
   useImperativeHandle(ref, () => ({
     ask: (next) => {
@@ -36,15 +48,18 @@ export const PayConfirmSheet = forwardRef<PayConfirmSheetRef>(function PayConfir
 
   const title = target ? `Mark ${expenseTitle(target.expense)} paid?` : "Mark paid?";
 
-  function renderBody({ expense, year, month }: PayTarget) {
-    const { bill, paid, left } = getBillProgress(expense, year, month);
-    const amount = paid > 0 && left != null ? left : (bill ?? 0);
+  const progress = target ? getBillProgress(target.expense, target.year, target.month) : undefined;
+  const check = target && progress ? payConfirmCheck({ expense: target.expense, progress, activeAccounts }) : undefined;
+  const overdraft = check?.balance && overdraftError(check.balance.changes, check.balance.isReplaced);
+  const receipt = useTransferInReceipt(transferInId, [check?.accountId], overdraft?.account.id);
+
+  function renderBody(payTarget: PayTarget, { paid }: BillProgress, { amount, accountId }: TPayConfirmCheck) {
+    const { expense, year, month } = payTarget;
     const monthName = dayjs(new Date(year, month, 1)).format("MMMM");
     const dueDate = getDueDateForMonth(expense.dueDay, year, month);
     const dueText = isOverdueOn(expense.dueDay, year, month)
       ? formatDaysLate(dueDate)
       : `due ${dayjs(dueDate).format("MMM D")}`;
-    const accountId = payFromAccountId(expense, activeAccounts);
     const account = accounts.find(({ id }) => id === accountId);
     const accountName = account?.name ?? DELETED_ACCOUNT;
 
@@ -89,13 +104,20 @@ export const PayConfirmSheet = forwardRef<PayConfirmSheetRef>(function PayConfir
             </AppText>
           )}
         </AppHeroCard>
+        <ShortfallCallout
+          fieldError={overdraft?.message}
+          overdraft={overdraft}
+          surface="confirm"
+          receipt={receipt}
+          onPress={(pressed, sourceId) => confirmRef.current?.dismiss(() => onTransferIn(payTarget, pressed, sourceId))}
+        />
       </>
     );
   }
 
   return (
-    <AppConfirmSheet ref={confirmRef} title={title} confirmLabel="Mark paid">
-      {target && renderBody(target)}
+    <AppConfirmSheet ref={confirmRef} title={title} confirmLabel="Mark paid" isConfirmDisabled={overdraft != null}>
+      {target && progress && check && renderBody(target, progress, check)}
     </AppConfirmSheet>
   );
 });

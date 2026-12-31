@@ -11,6 +11,7 @@ registerHooks({
   },
 });
 const { validateTransferAmount } = await import("../utils/accounts/validateTransferAmount.ts");
+const { overdraftFieldError } = await import("../utils/accounts/overdraftFieldError.ts");
 const { transferSaveBlocker } = await import("../utils/accounts/transferSaveBlocker.ts");
 const { canSaveTransferTemplate } = await import("../utils/accounts/canSaveTransferTemplate.ts");
 
@@ -33,7 +34,6 @@ const base = {
   fee: "",
   income: "",
   canEarnIncome: true,
-  overdraftAccountName: undefined,
 };
 const blocker = (over) => transferSaveBlocker({ ...base, ...over });
 
@@ -45,7 +45,6 @@ const NO_TO = "Pick a To account to save";
 const SAME = "Pick a different To account to save";
 const NO_AMOUNT = "Enter an amount to save";
 const LOW_AMOUNT = "Enter at least ₱0.01 to save";
-const OVERDRAFT = "Not enough in BPI to save";
 const BAD_FEE = "Fix the transfer fee to save";
 const BAD_INCOME = "Fix the amount earned to save";
 
@@ -59,7 +58,6 @@ assert.equal(blocker({ toId: "" }), NO_TO);
 assert.equal(blocker({ toId: "a" }), SAME);
 assert.equal(blocker({ amount: "" }), NO_AMOUNT);
 assert.equal(blocker({ amount: "   " }), NO_AMOUNT);
-assert.equal(blocker({ overdraftAccountName: "BPI" }), OVERDRAFT);
 assert.equal(blocker({ fee: "-1" }), BAD_FEE);
 assert.equal(blocker({ income: "-1" }), BAD_INCOME);
 
@@ -70,21 +68,53 @@ assert.equal(blocker({ destinationCount: 0, toId: "" }), NO_DEST);
 assert.equal(blocker({ fromId: "", toId: "" }), NO_FROM);
 assert.equal(blocker({ toId: "", amount: "" }), NO_TO);
 assert.equal(blocker({ toId: "a", amount: "" }), SAME);
-assert.equal(blocker({ amount: "", overdraftAccountName: "BPI" }), NO_AMOUNT);
 
 assert.equal(blocker({ amount: "0" }), LOW_AMOUNT);
 assert.equal(blocker({ amount: "abc" }), LOW_AMOUNT);
 assert.equal(blocker({ amount: "0.009" }), LOW_AMOUNT);
-assert.equal(blocker({ amount: "0", overdraftAccountName: "BPI" }), LOW_AMOUNT);
-
-assert.equal(blocker({ amount: "0.01", overdraftAccountName: "BPI" }), OVERDRAFT);
-assert.equal(blocker({ overdraftAccountName: "BPI", fee: "-1" }), OVERDRAFT);
 
 assert.equal(blocker({ fee: "-1", income: "-1" }), BAD_FEE);
 assert.equal(blocker({ fee: "abc" }), BAD_FEE);
 
 assert.equal(blocker({ canEarnIncome: false, income: "-1" }), undefined);
 assert.equal(blocker({ fee: "", income: "" }), undefined);
+
+const SHORT = "Not enough in Checking, ₱500.00 short.";
+assert.equal(
+  overdraftFieldError({ fieldError: SHORT, overdraftMessage: SHORT, isShown: false }),
+  true,
+  "an overdraft field gets the red border, not the text, while hidden",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: SHORT, overdraftMessage: SHORT, isShown: true }),
+  true,
+  "an overdraft field gets the red border, not the text, once shown",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: "Enter an amount", overdraftMessage: undefined, isShown: false }),
+  undefined,
+  "hides non-overdraft field error when not shown",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: "Enter an amount", overdraftMessage: undefined, isShown: true }),
+  "Enter an amount",
+  "shows non-overdraft field error when shown",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: "Enter an amount", overdraftMessage: SHORT, isShown: true }),
+  "Enter an amount",
+  "a non-overdraft error keeps its text while an overdraft is set",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: undefined, overdraftMessage: SHORT, isShown: true }),
+  undefined,
+  "no field error stays no field error",
+);
+assert.equal(
+  overdraftFieldError({ fieldError: "x", overdraftMessage: "", isShown: true }),
+  "x",
+  "an empty overdraft message is no overdraft",
+);
 
 const cash = { type: "cash" };
 const bpi = { type: "debit" };

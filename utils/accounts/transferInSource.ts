@@ -1,10 +1,7 @@
-import { toCents } from "@/utils/accounts/toCents";
-import { maxBy } from "@/utils/collections";
+import { shortfallSource } from "@/utils/accounts/shortfallSource";
+import type { TSourceBalance } from "@/utils/accounts/shortfallSource";
 
-export interface TSourceBalance {
-  id: string;
-  balance: number;
-}
+export type { TSourceBalance } from "@/utils/accounts/shortfallSource";
 
 export interface TTransferInSourceInput {
   overdraftAccountId: string;
@@ -19,10 +16,5 @@ export function transferInSource({ overdraftAccountId, shortfall, fromId, toId, 
   if (isTransferIn) {
     return undefined;
   }
-  const candidates = sources.filter((source) => source.id !== overdraftAccountId && source.id !== fromId && source.id !== toId);
-  const richest = maxBy(candidates, (source) => source.balance);
-  if (!richest || toCents(richest.balance) < toCents(shortfall)) {
-    return undefined;
-  }
-  return richest.id;
+  return shortfallSource({ overdraftAccountId, shortfall, sources, excludeIds: [fromId, toId] });
 }

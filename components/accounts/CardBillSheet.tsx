@@ -13,7 +13,7 @@ import { AppSelectField } from "@/components/ui/AppSelectField";
 import { AppTextInput } from "@/components/ui/AppTextInput";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { alertFailure } from "@/utils/accounts/alertFailure";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import {
   cardBillFormDefaults,
   type CardBillDraftValues,
@@ -23,10 +23,13 @@ import { cardBillOwed } from "@/utils/accounts/cardBillOwed";
 import { cardBillPaymentText } from "@/utils/accounts/cardBillPaymentText";
 import type { OverdraftError } from "@/utils/accounts/OverdraftError";
 import { isBillCard } from "@/utils/accounts/isBillCard";
+import { isPaymentRefusal } from "@/utils/accounts/isPaymentRefusal";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { parseOptionalAmount } from "@/utils/accounts/parseOptionalAmount";
 import { restoreCardBillDraft } from "@/utils/accounts/restoreCardBillDraft";
 import { statementOverride } from "@/utils/accounts/statementOverride";
 import { usePaymentOverdraft } from "@/utils/accounts/usePaymentOverdraft";
+import { useTransferInReceipt } from "@/utils/accounts/useTransferInFlow";
 import { validateStatementAmount } from "@/utils/accounts/validateStatementAmount";
 import { billDates } from "@/utils/cardBills";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
@@ -44,14 +47,19 @@ export interface CardBillSheetRef {
 }
 
 interface Props {
-  onTransferIn: (draft: CardBillDraft, overdraft: OverdraftError) => void;
+  onTransferIn: (draft: CardBillDraft, overdraft: OverdraftError, sourceId: string) => void;
+  onDismiss?: () => void;
+  transferInId?: string | null;
 }
 
 interface BillFormValues {
   amount: string;
 }
 
-export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBillSheet({ onTransferIn }, ref) {
+export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBillSheet(
+  { onTransferIn, onDismiss, transferInId },
+  ref
+) {
   const sheetRef = useRef<AppBottomSheetRef>(null);
   const sourceSheetRef = useRef<AccountPickerSheetRef>(null);
   const accounts = useAccounts();
@@ -112,6 +120,11 @@ export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBi
     getAmount: () => payForm.getValues("amount"),
     revalidate: () => payForm.trigger("amount"),
   });
+  const paymentText = payForm.watch("amount");
+  const currentOverdraft = isPayable
+    ? overdraftFor({ accountId: fromId, amount: paymentText, fee, paymentId: undefined })
+    : undefined;
+  const receipt = useTransferInReceipt(transferInId, [fromId], currentOverdraft?.account.id);
 
   useEffect(() => {
     if (isOpen) {
@@ -204,7 +217,9 @@ export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBi
         statementAmount: override,
       });
     } catch (e) {
-      console.error("Card payment failed", e);
+      if (!isPaymentRefusal(e)) {
+        console.error("Card payment failed", e);
+      }
       alertFailure("Payment failed", e);
     }
   }
@@ -241,6 +256,7 @@ export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBi
         keyboardBehavior="interactive"
         keyboardBlurBehavior="restore"
         onChange={(index) => setIsOpen(index >= 0)}
+        onDismiss={onDismiss}
       >
         {bill ? (
           <View className="px-4 pb-4">
@@ -303,38 +319,37 @@ export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBi
                       );
                     },
                   }}
-                  render={({ field: { value, onChange, onBlur }, fieldState }) => {
-                    const overdraft = overdraftFor({ accountId: fromId, amount: value, fee, paymentId: undefined });
-                    return (
-                      <>
-                        <AppTextInput
-                          label="Payment (₱)"
-                          isAmount
-                          value={value}
-                          onChangeText={(text) => {
-                            onChange(text);
-                            setIsAmountDirty(true);
-                          }}
-                          onBlur={onBlur}
-                          placeholder="0.00"
-                          error={
-                            isAmountDirty || isStatementDirty || fieldState.isTouched || overdraft
-                              ? fieldState.error?.message
-                              : undefined
-                          }
-                          testID="card-bill-payment-input"
-                        />
-                        <TransferInButton
-                          fieldError={fieldState.error?.message}
-                          overdraft={overdraft}
-                          onPress={(pressedOverdraft) => {
-                            const draft = buildDraft(bill);
-                            sheetRef.current?.dismiss(() => onTransferIn(draft, pressedOverdraft));
-                          }}
-                        />
-                      </>
-                    );
-                  }}
+                  render={({ field: { value, onChange, onBlur }, fieldState }) => (
+                    <>
+                      <AppTextInput
+                        label="Payment (₱)"
+                        isAmount
+                        value={value}
+                        onChangeText={(text) => {
+                          onChange(text);
+                          setIsAmountDirty(true);
+                        }}
+                        onBlur={onBlur}
+                        placeholder="0.00"
+                        error={overdraftFieldError({
+                          fieldError: fieldState.error?.message,
+                          overdraftMessage: currentOverdraft?.message,
+                          isShown: isAmountDirty || isStatementDirty || fieldState.isTouched || currentOverdraft != null,
+                        })}
+                        testID="card-bill-payment-input"
+                      />
+                      <ShortfallCallout
+                        fieldError={fieldState.error?.message}
+                        overdraft={currentOverdraft}
+                        surface="spend"
+                        receipt={receipt}
+                        onPress={(pressedOverdraft, sourceId) => {
+                          const draft = buildDraft(bill);
+                          sheetRef.current?.dismiss(() => onTransferIn(draft, pressedOverdraft, sourceId));
+                        }}
+                      />
+                    </>
+                  )}
                 />
                 <Controller
                   control={payForm.control}

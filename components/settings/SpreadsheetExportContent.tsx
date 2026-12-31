@@ -119,9 +119,11 @@ export function SpreadsheetExportContent() {
       <View className="min-h-[40px] gap-1">
         {countLine}
         {message?.kind === "error" ? (
-          <View className="flex-row items-center gap-1.5">
-            <Feather name="alert-circle" size={12} color={colors.overdue} />
-            <AppText variant="meta" className="text-overdue" testID="spreadsheet-export-error">
+          <View className="flex-row items-start gap-1.5">
+            <View className="mt-[2px]">
+              <Feather name="alert-circle" size={12} color={colors.overdue} />
+            </View>
+            <AppText variant="meta" className="flex-1 text-overdue" testID="spreadsheet-export-error">
               {message.text}
             </AppText>
           </View>

@@ -10,7 +10,7 @@ import { formatAmountInput, sanitizeAmount } from "@/utils/amountInput";
 
 interface AppTextInputProps extends TextInputProps {
   label?: string;
-  error?: string;
+  error?: string | boolean;
   isAmount?: boolean;
 }
 
@@ -40,16 +40,18 @@ export const AppTextInput = forwardRef<TextInputInstance, AppTextInputProps>(
           multiline={multiline}
           textAlignVertical={multiline ? "top" : undefined}
           accessibilityLabel={label}
-          accessibilityHint={error}
+          accessibilityHint={typeof error === "string" ? error : undefined}
           keyboardType={isAmount ? "decimal-pad" : undefined}
           {...props}
           value={isAmount && value != null ? formatAmountInput(value) : value}
           onChangeText={isAmount ? (text) => onChangeText?.(sanitizeAmount(text)) : onChangeText}
         />
-        {error && (
-          <View className="flex-row items-center gap-1.5 mb-1" accessibilityLiveRegion="polite">
-            <Feather name="alert-circle" size={12} color={colors.overdue} />
-            <AppText variant="meta" className="text-overdue">
+        {typeof error === "string" && error !== "" && (
+          <View className="flex-row items-start gap-1.5 mb-1" accessibilityLiveRegion="polite">
+            <View className="mt-[2px]">
+              <Feather name="alert-circle" size={12} color={colors.overdue} />
+            </View>
+            <AppText variant="meta" className="flex-1 text-overdue">
               {error}
             </AppText>
           </View>

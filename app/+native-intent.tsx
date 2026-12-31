@@ -1,9 +1,10 @@
-import { router, type Href, type NativeIntent } from "expo-router";
+import type { Href, NativeIntent } from "expo-router";
 import { QUICK_ACTION_HREF, QUICK_ADD_URL_PREFIX, isWidgetQuickAction } from "@/constants/quickActions";
 import { SHARE_URL_PREFIX } from "@/constants/shareIntent";
 import { WIDGET_URL_PREFIX, widgetLinkHref } from "@/constants/widgetLinks";
 import { smsShareHref } from "@/utils/sms/smsShareHref";
 import { takeSharedText } from "@/utils/systemScreens";
+import { openWarmLink } from "@/context/warmLinkGate";
 
 // Warm taps are pushed here instead of left to default linking, which NAVIGATEs and would overwrite the params of an open form.
 export const redirectSystemPath: NonNullable<NativeIntent["redirectSystemPath"]> = ({ path, initial }) => {
@@ -17,7 +18,7 @@ export const redirectSystemPath: NonNullable<NativeIntent["redirectSystemPath"]>
       if (initial) {
         return href;
       }
-      router.push(href as Href);
+      openWarmLink({ href: href as Href, isPush: true });
       return null;
     }
     if (path.startsWith(WIDGET_URL_PREFIX)) {
@@ -30,9 +31,9 @@ export const redirectSystemPath: NonNullable<NativeIntent["redirectSystemPath"]>
       }
       // Home is already in the stack: pushing it again would stack a second copy over the open screen.
       if (href === "/") {
-        router.navigate(href);
+        openWarmLink({ href, isPush: false });
       } else {
-        router.push(href as Href);
+        openWarmLink({ href: href as Href, isPush: true });
       }
       return null;
     }
@@ -47,7 +48,7 @@ export const redirectSystemPath: NonNullable<NativeIntent["redirectSystemPath"]>
     if (initial) {
       return QUICK_ACTION_HREF[action];
     }
-    router.push(QUICK_ACTION_HREF[action]);
+    openWarmLink({ href: QUICK_ACTION_HREF[action], isPush: true });
     return null;
   } catch (error) {
     console.error("Opening link failed", error);

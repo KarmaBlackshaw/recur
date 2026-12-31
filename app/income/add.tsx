@@ -9,6 +9,7 @@ import { CategoryBottomSheet, CategoryBottomSheetRef } from "@/components/Catego
 import { AccountPickerSheet, AccountPickerSheetRef } from "@/components/AccountPickerSheet";
 import { TransferInButton } from "@/components/accounts/TransferInButton";
 import { useAccounts } from "@/context/AccountContext";
+import { useLoans } from "@/context/LoanContext";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppDateField } from "@/components/ui/AppDateField";
 import { AppFormHeader } from "@/components/ui/AppFormHeader";
@@ -19,6 +20,7 @@ import { AppTextInput } from "@/components/ui/AppTextInput";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { guessAccount } from "@/utils/sms/guessAccount";
 import { parseTransactionSms } from "@/utils/sms/parseTransactionSms";
@@ -42,6 +44,7 @@ export default function AddIncomeScreen() {
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
   const { accounts, activeAccounts, transactions, isLoading, overdraftError, addIncome, updateIncome, deleteIncome } =
     useAccounts();
+  const loans = useLoans();
   const incomes = transactions.filter((t) => t.kind === "income");
   const editingIncome = id ? incomes.find((t) => t.id === id) : undefined;
   const isEditing = editingIncome != null;
@@ -106,6 +109,18 @@ export default function AddIncomeScreen() {
     }
   }, [transactions]);
 
+  // Loan income has no form of its own: it opens its loan or borrower. Wait for the repayments, or a multi-loan one
+  // would land on a single loan.
+  React.useEffect(() => {
+    if (isLoading || loans.isLoading || editingIncome?.loanId == null) {
+      return;
+    }
+    const route = loanIncomeRoute({ transaction: editingIncome, repayments: loans.repayments });
+    if (route != null) {
+      router.replace(route);
+    }
+  }, [isLoading, loans.isLoading, editingIncome?.id]);
+
   function amountOverdraft(amount: string) {
     if (!isEditing) {
       return undefined;
@@ -157,6 +172,11 @@ export default function AddIncomeScreen() {
         },
       },
     ]);
+  }
+
+  // An edit link shows no form until both contexts load: it may turn out to be loan income, which has none.
+  if ((id != null && (isLoading || loans.isLoading)) || editingIncome?.loanId != null) {
+    return <SafeAreaView className="flex-1 bg-background" />;
   }
 
   return (

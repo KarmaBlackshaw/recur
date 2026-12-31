@@ -107,8 +107,10 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
       successHaptic();
       snackbar.show({ message, actionLabel: "Undo", onAction: undo });
     } catch (e) {
-      console.error(`Couldn't ${action}`, e);
       const isRefused = e instanceof OverdraftError || e instanceof BillPaymentError;
+      if (!isRefused) {
+        console.error(`Couldn't ${action}`, e);
+      }
       alertFailure(`${isRefused ? "Can't" : "Couldn't"} ${action}`, e);
     }
   }

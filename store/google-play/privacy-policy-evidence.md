@@ -31,6 +31,9 @@ Every claim in `privacy-policy.md` traces to the code. Line numbers are for the 
 | Play services and data transport libraries come in through the notifications library and stay dormant | `docs/research/reports/h02-network-audit.md` (section 3) |
 | Web address in a hand-edited backup could load as an account logo | `docs/research/reports/h02-network-audit.md` (section 1, Images row), `utils/backup.ts:153-162` |
 | Android Auto Backup allowed | `android/app/src/main/AndroidManifest.xml:19` (`allowBackup="true"`), `docs/research/reports/g-rebuild-manifest.md` line 45 |
+| Settings Privacy policy row opens the fixed policy URL in the phone's browser through `Linking.openURL`, with no `canOpenURL` and no other network code | `app/settings.tsx:169-176` (handler), `app/settings.tsx:457-471` (row) |
+| The policy URL is kept in one constant | `constants/privacyPolicy.ts:1` |
+| The policy page is built from `privacy-policy.md` and deployed by a workflow that publishes only the two HTML files; this evidence file is never published | `scripts/build-privacy-policy-page.mjs`, `.github/workflows/privacy-policy-pages.yml` |
 | Reminders are scheduled locally | `utils/notifications.ts:169` |
 | Reminder shows bill name and amount | `utils/notifications.ts:92-105` |
 | Notification permission asked after the first recurring bill or card with a due day | `CLAUDE.md:61` |

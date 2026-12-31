@@ -2,15 +2,25 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import * as Notifications from "expo-notifications";
 import * as Sharing from "expo-sharing";
+import { AppState } from "react-native";
+
+import { settleWhenActive, type TAppStateSource } from "@/utils/appState/settleWhenActive";
+
+const APP_STATE: TAppStateSource = {
+  currentState: () => AppState.currentState,
+  onChange: (listener) => AppState.addEventListener("change", listener),
+};
 
 let openCount = 0;
 
 // Pickers, the share sheet and permission dialogs are their own screens on Android, so opening one sends Recur to the
 // background. App lock reads isSystemScreenOpen to tell them from leaving the app, so every one must open through this file.
+// It settles only once the app is active again: Android resolves the screen before onResume, and an Alert.alert shown
+// in that gap is silently lost.
 async function openSystemScreen<T>(open: () => Promise<T>) {
   openCount += 1;
   try {
-    return await open();
+    return await settleWhenActive(open, APP_STATE);
   } finally {
     openCount -= 1;
   }

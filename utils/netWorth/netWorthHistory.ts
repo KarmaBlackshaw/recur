@@ -1,5 +1,5 @@
 import dayjs from "dayjs";
-import type { Account, AccountTransaction, CardBillOverride, Loan, TDayCheckpoint, TNetWorthPoint } from "@/types";
+import type { Account, AccountTransaction, CardBillOverride, Loan, NetWorth, TDayCheckpoint, TNetWorthPoint } from "@/types";
 import { accountBalances } from "@/utils/accounts/accountBalances";
 import { accountBalancesAt } from "@/utils/accounts/accountBalancesAt";
 import { accountsNetWorth } from "@/utils/accounts/accountsNetWorth";
@@ -22,15 +22,34 @@ function monthsBefore(start: Date | null, thisMonth: dayjs.Dayjs): dayjs.Dayjs[]
   return months;
 }
 
-// Month-end net worth from the first month on record, then today's point.
+// Fallback for today when the caller has no live figure: the same pipeline the contexts run, so it equals useNetWorth().
+function liveNetWorth(a: {
+  accounts: Account[];
+  ledger: AccountTransaction[];
+  billOverrides: CardBillOverride[];
+  loans: Loan[];
+  today: string;
+}): NetWorth {
+  const { accounts, ledger, billOverrides, loans, today } = a;
+  const transactions = inEffectTransactions(ledger);
+  const active = loans.filter((loan) => loan.revertedAt == null);
+  return combineNetWorth(
+    accountsNetWorth(accounts, accountBalances({ accounts, transactions, billOverrides })),
+    lentTotal(active, loanSummaries({ loans: active, transactions, today }))
+  );
+}
+
+// Month-end net worth from the first month on record, then today's point. `todayNetWorth` (the Accounts hero's
+// useNetWorth()) is used verbatim for today's point so the two can never drift.
 export function netWorthHistory(a: {
   accounts: Account[];
   ledger: AccountTransaction[];
   billOverrides: CardBillOverride[];
   loans: Loan[];
   today: string;
+  todayNetWorth?: NetWorth;
 }): TNetWorthPoint[] {
-  const { accounts, ledger, billOverrides, loans, today } = a;
+  const { accounts, ledger, billOverrides, loans, today, todayNetWorth } = a;
   const todayDay = dayjs(today);
   const months = monthsBefore(historyStart(accounts, ledger), todayDay.startOf("month"));
 
@@ -48,17 +67,11 @@ export function netWorthHistory(a: {
     ...combineNetWorth(accountsNetWorth(accounts, balances[i]), lentTotal(loans, summaries[i])),
   }));
 
-  // Today runs the same pipeline the contexts do, so it equals useNetWorth() exactly.
-  const transactions = inEffectTransactions(ledger);
-  const active = loans.filter((loan) => loan.revertedAt == null);
   points.push({
     key: todayDay.format("YYYY-MM"),
     date: todayDay.startOf("day").toDate(),
     isToday: true,
-    ...combineNetWorth(
-      accountsNetWorth(accounts, accountBalances({ accounts, transactions, billOverrides })),
-      lentTotal(active, loanSummaries({ loans: active, transactions, today }))
-    ),
+    ...(todayNetWorth ?? liveNetWorth({ accounts, ledger, billOverrides, loans, today })),
   });
   return points;
 }

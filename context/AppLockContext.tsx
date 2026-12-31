@@ -2,13 +2,13 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { Alert, AppState, Keyboard, Platform } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import * as ScreenCapture from "expo-screen-capture";
-import { getPreference, setPreference } from "@/db/preferences";
+import { setPreference } from "@/db/preferences";
 import { PREF_APP_LOCK_AFTER_MINUTES, PREF_APP_LOCK_ENABLED } from "@/constants/preferences";
-import { DEFAULT_LOCK_AFTER_MINUTES, LOCK_AFTER_MINUTES } from "@/constants/appLock";
 import { isSystemScreenOpen } from "@/utils/systemScreens";
 import { useAsyncEffect } from "@/utils/useAsyncEffect";
 import { useMemoizedFn } from "@/utils/useMemoizedFn";
 import { useMount } from "@/utils/useMount";
+import type { TAppLockPrefs } from "@/types";
 
 // "covered" hides the screen while the app is away (or back before the lock is due); "locked" asks to unlock.
 export type LockStatus = "unlocked" | "covered" | "locked";
@@ -19,7 +19,6 @@ export type EnableResult = "enabled" | "cancelled" | "no-screen-lock";
 const SCREEN_CAPTURE_KEY = "app-lock";
 
 export interface AppLockValue {
-  isReady: boolean;
   isEnabled: boolean;
   lockAfterMinutes: number;
   status: LockStatus;
@@ -33,25 +32,19 @@ export interface AppLockValue {
 
 const AppLockContext = createContext<AppLockValue | null>(null);
 
-function parseLockAfter(saved: string | null): number {
-  const minutes = Number(saved);
-  return saved !== null && LOCK_AFTER_MINUTES.some((option) => option === minutes) ? minutes : DEFAULT_LOCK_AFTER_MINUTES;
-}
-
 async function hasScreenLock(): Promise<boolean> {
   return (await LocalAuthentication.getEnrolledLevelAsync()) !== LocalAuthentication.SecurityLevel.NONE;
 }
 
-// Owns App lock for the root layout, which waits for `isReady` before hiding the splash screen, then hands the value
-// to AppLockProvider.
-export function useAppLockState(): AppLockValue {
-  const [isReady, setIsReady] = useState(false);
-  const [isEnabled, setIsEnabled] = useState(false);
-  const [lockAfterMinutes, setLockAfterMinutes] = useState(DEFAULT_LOCK_AFTER_MINUTES);
-  const [status, setStatusState] = useState<LockStatus>("unlocked");
+// Owns App lock for the started app. Its prefs are read before it mounts, so it starts locked when App lock is on.
+export function useAppLockState(lockPrefs: TAppLockPrefs): AppLockValue {
+  const initialStatus: LockStatus = lockPrefs.isEnabled ? "locked" : "unlocked";
+  const [isEnabled, setIsEnabled] = useState(lockPrefs.isEnabled);
+  const [lockAfterMinutes, setLockAfterMinutes] = useState(lockPrefs.lockAfterMinutes);
+  const [status, setStatusState] = useState<LockStatus>(initialStatus);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   // Mirrors of the state above for the AppState listener, which reads them between renders.
-  const statusRef = useRef<LockStatus>("unlocked");
+  const statusRef = useRef<LockStatus>(initialStatus);
   const isAuthenticatingRef = useRef(false);
   // Set when the app leaves the foreground on its own, not for a prompt. Null while in the foreground.
   const awayRef = useRef<{ leftAt: number; lockAfterMs: number } | null>(null);
@@ -123,24 +116,14 @@ export function useAppLockState(): AppLockValue {
     await setPreference(PREF_APP_LOCK_AFTER_MINUTES, String(minutes));
   });
 
-  useMount(async () => {
-    try {
-      const isOn = (await getPreference(PREF_APP_LOCK_ENABLED)) === "true";
-      setIsEnabled(isOn);
-      setLockAfterMinutes(parseLockAfter(await getPreference(PREF_APP_LOCK_AFTER_MINUTES)));
-      if (isOn) {
-        setStatus("locked");
-        if (AppState.currentState === "active") {
-          unlock();
-        } else {
-          // Launched in the background: the prompt waits for the app to come forward.
-          awayRef.current = { leftAt: 0, lockAfterMs: 0 };
-        }
+  useMount(() => {
+    if (lockPrefs.isEnabled) {
+      if (AppState.currentState === "active") {
+        unlock();
+      } else {
+        // Launched in the background: the prompt waits for the app to come forward.
+        awayRef.current = { leftAt: 0, lockAfterMs: 0 };
       }
-    } catch (e) {
-      console.error("Reading App lock failed", e);
-    } finally {
-      setIsReady(true);
     }
   });
 
@@ -186,9 +169,6 @@ export function useAppLockState(): AppLockValue {
   // Hides Recur's screen in recent apps. Android can only do that by marking the window secure, which also blocks
   // screenshots; iOS blurs its app switcher snapshot instead. The web has no recent apps, and nothing to call.
   useAsyncEffect(async () => {
-    if (!isReady) {
-      return;
-    }
     try {
       if (Platform.OS === "ios") {
         await (isEnabled
@@ -202,10 +182,9 @@ export function useAppLockState(): AppLockValue {
     } catch (e) {
       console.error("Hiding Recur in recent apps failed", e);
     }
-  }, [isReady, isEnabled]);
+  }, [isEnabled]);
 
   return {
-    isReady,
     isEnabled,
     lockAfterMinutes,
     status,

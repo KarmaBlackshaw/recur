@@ -16,7 +16,7 @@ const { netWorthRows } = await import("../utils/netWorth/netWorthRows.ts");
 const { netWorthParts } = await import("../utils/netWorth/netWorthParts.ts");
 const { roundMoney } = await import("../utils/netWorth/roundMoney.ts");
 const { parseAmountsHidden, NET_WORTH_RANGES, DEFAULT_NET_WORTH_RANGE } = await import("../constants/netWorth.ts");
-const { layoutLine } = await import("../utils/charts/layoutLine.ts");
+const { layoutLine, placeEndLabel, placeTick } = await import("../utils/charts/layoutLine.ts");
 
 const monthKeys = (startKey, count) => {
   const [startYear, startMonth] = startKey.split("-").map(Number);
@@ -210,4 +210,38 @@ check("C8 layoutLine with baseline = values[0]", () => {
       });
     }
   });
+});
+
+check("C9 placeEndLabel / placeTick", () => {
+  const chart = { width: 339, height: 140, inset: 8, topGutter: 14, fontSize: 12, gap: 6 };
+  const labelFor = (values, slots, text) => {
+    const { points } = layoutLine({ values, slots, width: chart.width, height: chart.height, inset: chart.inset, baseline: values[0] });
+    return { last: points[points.length - 1], label: placeEndLabel({ text, points, ...chart }) };
+  };
+  const assertInside = (label, name) => {
+    assert.ok(label.y <= chart.height, `${name}: the label stays above the tick row`);
+    assert.ok(label.y - chart.fontSize >= -chart.topGutter, `${name}: the label stays inside the top gutter`);
+  };
+
+  const rising = [20000, 31000, 42000, 52000, 61000, 70000, 79000, 87000, 94000, 100000, 106500, 105450];
+  const risingDip = labelFor(rising, rising.length, "+₱106,450.00");
+  assert.equal(risingDip.label.anchor, "end", "a rising curve with a final dip: right-aligned");
+  assert.equal(risingDip.label.x, risingDip.last.x, "a rising curve with a final dip: ends at the last dot");
+  assert.ok(risingDip.label.y < risingDip.last.y, `a rising curve with a final dip: the label sits above the dot (${risingDip.label.y} < ${risingDip.last.y})`);
+  assertInside(risingDip.label, "rising with a final dip");
+
+  const falling = [150000, 149000, 147000, 144000, 140000, 134000, 126000, 116000, 104000, 90000, 74000, 75200];
+  const fallingUptick = labelFor(falling, falling.length, "−₱74,800.00");
+  assert.equal(fallingUptick.label.anchor, "end", "a falling curve with a final uptick: right-aligned");
+  assert.ok(fallingUptick.label.y > fallingUptick.last.y, `a falling curve with a final uptick: the label sits below the dot (${fallingUptick.label.y} > ${fallingUptick.last.y})`);
+  assertInside(fallingUptick.label, "falling with a final uptick");
+
+  const partial = labelFor([100000, 104000, 109000], 12, "+₱9,000.00");
+  assert.equal(partial.label.anchor, "start", "a partial curve: the label goes right of the dot");
+  assert.ok(partial.label.x > partial.last.x, "a partial curve: the label starts after the dot");
+
+  assert.deepEqual(placeTick({ text: "2027", x: chart.width - chart.inset, width: chart.width, fontSize: 10 }), { x: chart.width, anchor: "end" });
+  assert.deepEqual(placeTick({ text: "2026", x: chart.inset, width: chart.width, fontSize: 10 }), { x: 0, anchor: "start" });
+  assert.deepEqual(placeTick({ text: "O", x: chart.inset, width: chart.width, fontSize: 10 }), { x: chart.inset, anchor: "middle" });
+  assert.deepEqual(placeTick({ text: "2026", x: 170, width: chart.width, fontSize: 10 }), { x: 170, anchor: "middle" }, "a mid-chart year stays centred");
 });

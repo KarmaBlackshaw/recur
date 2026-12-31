@@ -15,7 +15,7 @@ import {
 } from "@/db/loans";
 import { saveLoanPhoto } from "@/utils/loanPhotos/saveLoanPhoto";
 import { deleteLoanPhotos } from "@/utils/loanPhotos/deleteLoanPhotos";
-import { remove as removeTransactions, updateLoanPayment } from "@/db/accountTransactions";
+import { remove as removeTransactions, updateLoanPayment, type TLoanExcessWrite } from "@/db/accountTransactions";
 import { useAccounts } from "@/context/AccountContext";
 import { buildReversal } from "@/utils/reversals/buildReversal";
 import type { TLoanSummary } from "@/utils/loans/summarizeLoan";
@@ -28,7 +28,9 @@ import { canChangeLoan } from "@/utils/loans/canChangeLoan";
 import { canEditPayment } from "@/utils/loans/canEditPayment";
 import { useToday } from "@/utils/useToday";
 import { groupRepayments } from "@/utils/loans/groupRepayments";
-import { findExcess } from "@/utils/loans/findExcess";
+import { findRepayment } from "@/utils/loans/findRepayment";
+import { planPaymentEdit, type TPaymentEditPlan } from "@/utils/loans/planPaymentEdit";
+import { planPaymentRemoval, type TPaymentRemovalPlan } from "@/utils/loans/planPaymentRemoval";
 import type { AccountTransaction, Loan, LoanExcessInput, LoanInput, LoanPaymentInput, TRepayment } from "@/types";
 
 interface State {
@@ -76,13 +78,31 @@ interface LoanContextValue {
   recordPayments: (payments: LoanPaymentInput[], excess?: LoanExcessInput) => Promise<void>;
   updatePayment: (txnId: string, p: LoanPaymentInput) => Promise<void>;
   deletePayment: (txnId: string) => Promise<void>;
-  // The Overpayment income saved by the same Record payment; reverting or deleting the payment removes it too.
-  excessOf: (paymentId: string) => AccountTransaction | undefined;
+  // Preview of what editing a payment does to its Overpayment income; `p.paidAt` already stamped.
+  paymentEditPlan: (txnId: string, p: LoanPaymentInput) => TPaymentEditPlan;
+  // What deleting or reverting one payment takes with it.
+  paymentRemovalPlan: (txnId: string) => TPaymentRemovalPlan;
+  // The same for a whole repayment (Revert repayment), across every loan it paid.
+  repaymentRemovalPlan: (repayment: TRepayment) => TPaymentRemovalPlan;
   revertPayment: (txnId: string) => Promise<void>;
   revertLoan: (id: string) => Promise<void>;
   repayments: TRepayment[];
   revertRepayment: (repaymentId: string) => Promise<void>;
   reload: () => Promise<void>;
+}
+
+// The Overpayment income writes of an edit: the edited payment's own repayment, then the other repayments it un-settles.
+function excessWritesOf({ excess, alsoDeleted }: TPaymentEditPlan): TLoanExcessWrite[] {
+  const deletes = alsoDeleted.map(({ id }): TLoanExcessWrite => ({ kind: "delete", id }));
+  switch (excess.kind) {
+    case "delete":
+      return [{ kind: "delete", id: excess.excess.id }, ...deletes];
+    case "update":
+      return [{ kind: "update", id: excess.excess.id, accountId: excess.accountId, createdAt: excess.createdAt }, ...deletes];
+    case "none":
+    case "keep":
+      return deletes;
+  }
 }
 
 const LoanContext = createContext<LoanContextValue | null>(null);
@@ -138,7 +158,36 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     [accounts.transactions, activeLoans, summaries]
   );
 
-  const excessOf = useCallback((paymentId: string) => findExcess(repayments, paymentId), [repayments]);
+  const paymentEditPlan = useCallback(
+    (txnId: string, p: LoanPaymentInput) =>
+      planPaymentEdit({
+        repayment: findRepayment(repayments, txnId),
+        repayments,
+        paymentId: txnId,
+        next: { accountId: p.accountId, amount: round(p.amount, 2), createdAt: p.paidAt },
+        paymentsOf,
+        today,
+      }),
+    [repayments, paymentsOf, today]
+  );
+
+  const paymentRemovalPlan = useCallback(
+    (txnId: string) =>
+      planPaymentRemoval({ repayment: findRepayment(repayments, txnId), paymentIds: [txnId], repayments, paymentsOf, today }),
+    [repayments, paymentsOf, today]
+  );
+
+  const repaymentRemovalPlan = useCallback(
+    (repayment: TRepayment) =>
+      planPaymentRemoval({
+        repayment,
+        paymentIds: repayment.payments.map(({ txn }) => txn.id),
+        repayments,
+        paymentsOf,
+        today,
+      }),
+    [repayments, paymentsOf, today]
+  );
 
   const assertDepositAccount = (accountId: string) => {
     const account = accounts.accounts.find((a) => a.id === accountId);
@@ -277,23 +326,19 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     if (!canEditPayment({ loan, payments: paymentsOf(p.loanId), id: txnId, next: { amount, createdAt: p.paidAt }, today })) {
       throw new Error("Payment exceeds what's owed");
     }
-    // A smaller repayment, or one moved to another account, lowers the account it was paid into.
-    const error = accounts.overdraftError([{ accountId: p.accountId, amount }], (t) => t.id === txnId);
+    // A smaller repayment, one moved to another account, or Overpayment income that goes or moves lowers an account.
+    const plan = paymentEditPlan(txnId, { ...p, amount });
+    const error = accounts.overdraftError(plan.changes, (t) => plan.replacedIds.includes(t.id));
     if (error) {
       throw error;
     }
-    await updateLoanPayment(txnId, { accountId: p.accountId, amount, paidAt: p.paidAt });
+    await updateLoanPayment(txnId, { accountId: p.accountId, amount, paidAt: p.paidAt }, excessWritesOf(plan));
     await accounts.reload();
   });
 
-  // A payment with the Overpayment income it brought: once the payment goes, the borrower owes again.
-  const rowsOf = (paymentId: string) => {
-    const excess = excessOf(paymentId);
-    return excess ? [paymentId, excess.id] : [paymentId];
-  };
-
+  // The plans below are recomputed at confirm time, so a ledger change between the Alert and the tap is honoured.
   const deletePayment = useMemoizedFn(async (txnId: string) => {
-    const ids = rowsOf(txnId);
+    const { ids } = paymentRemovalPlan(txnId);
     const error = accounts.overdraftError([], (t) => ids.includes(t.id));
     if (error) {
       throw error;
@@ -303,7 +348,7 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
   });
 
   const revertPayment = useMemoizedFn(async (txnId: string) => {
-    await accounts.reverseTransactions(rowsOf(txnId));
+    await accounts.reverseTransactions(paymentRemovalPlan(txnId).ids);
   });
 
   const revertRepayment = useMemoizedFn(async (id: string) => {
@@ -311,11 +356,7 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     if (!repayment) {
       throw new Error("Already reverted");
     }
-    const ids = repayment.payments.map(({ txn }) => txn.id);
-    if (repayment.excess) {
-      ids.push(repayment.excess.id);
-    }
-    await accounts.reverseTransactions(ids);
+    await accounts.reverseTransactions(repaymentRemovalPlan(repayment).ids);
   });
 
   const revertLoan = useMemoizedFn(async (id: string) => {
@@ -352,14 +393,29 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
       recordPayments,
       updatePayment,
       deletePayment,
-      excessOf,
+      paymentEditPlan,
+      paymentRemovalPlan,
+      repaymentRemovalPlan,
       revertPayment,
       revertLoan,
       repayments,
       revertRepayment,
       reload,
     }),
-    [activeLoans, state.loans, state.isLoading, today, summaries, paymentsOf, incomeOf, borrowerOf, repayments, excessOf]
+    [
+      activeLoans,
+      state.loans,
+      state.isLoading,
+      today,
+      summaries,
+      paymentsOf,
+      incomeOf,
+      borrowerOf,
+      repayments,
+      paymentEditPlan,
+      paymentRemovalPlan,
+      repaymentRemovalPlan,
+    ]
   );
 
   return <LoanContext.Provider value={value}>{children}</LoanContext.Provider>;

@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { getDB } from "@/db/schema";
 import type { MonthStatus, Status } from "@/types";
+import { paymentMonthKey } from "@/utils/expenses/paymentMonthKey";
 
 export async function getAll(): Promise<MonthStatus[]> {
   const db = await getDB();
@@ -17,6 +18,14 @@ export async function getAll(): Promise<MonthStatus[]> {
     amount: r.amount,
     paidAt: r.paidAt ?? null,
   }));
+}
+
+// Keys of every month row, any status or amount. Pass the import's transaction as `db`.
+export async function getMonthKeys(db: SQLiteDatabase): Promise<Set<string>> {
+  const rows = await db.getAllAsync<{ expense_id: string; year: number; month: number }>(
+    "SELECT expense_id, year, month FROM expense_months"
+  );
+  return new Set(rows.map((r) => paymentMonthKey(r.expense_id, r.year, r.month)));
 }
 
 // Writes a month's status, amount and pay time together: paying records what the month cost, so the

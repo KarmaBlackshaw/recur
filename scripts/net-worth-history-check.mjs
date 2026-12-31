@@ -13,16 +13,13 @@ registerHooks({
   },
 });
 const { accountBalances } = await import("../utils/accounts/accountBalances.ts");
-const { accountsNetWorth } = await import("../utils/accounts/accountsNetWorth.ts");
-const { lentTotal } = await import("../utils/loans/lentTotal.ts");
-const { loanSummaries } = await import("../utils/loans/loanSummaries.ts");
-const { combineNetWorth } = await import("../utils/netWorth/combineNetWorth.ts");
+const { cardLedger } = await import("../utils/accounts/cardLedger.ts");
 const { historyStart } = await import("../utils/netWorth/historyStart.ts");
 const { netWorthHistory } = await import("../utils/netWorth/netWorthHistory.ts");
 const { windowPoints } = await import("../utils/netWorth/windowPoints.ts");
 const { inEffectTransactions } = await import("../utils/reversals/inEffectTransactions.ts");
 const { formatSavingsRate, savingsRate } = await import("../utils/stats/savingsRate.ts");
-const { at, makeAccount, makeBenchWorld, makeCard, makeLoan, makeReversal, makeStressWorld, makeTxn, makeWorld, replayPoint } =
+const { at, heroNetWorth, makeAccount, makeBenchWorld, makeCard, makeLoan, makeReversal, makeStressWorld, makeTxn, makeWorld, replayPoint } =
   await import("./net-worth-history-worlds.mjs");
 
 // A7: pins the net-worth history helpers (docs/research/design/net-worth-history-calc.md § Worked oracle and
@@ -313,12 +310,7 @@ const pick = ({ assets, lent, owed, net }) => ({ assets, lent, owed, net });
       }
     }
 
-    const transactions = inEffectTransactions(world.ledger);
-    const active = world.loans.filter((loan) => loan.revertedAt == null);
-    const live = combineNetWorth(
-      accountsNetWorth(world.accounts, accountBalances({ accounts: world.accounts, transactions, billOverrides: world.billOverrides })),
-      lentTotal(active, loanSummaries({ loans: active, transactions, today: world.today }))
-    );
+    const live = heroNetWorth(world);
     const last = points.at(-1);
     if (last?.isToday !== true || !isDeepStrictEqual(pick(last), live) || points.slice(0, -1).some((p) => p.isToday)) {
       parityMismatches.push(`${seed}:${last?.key}`);
@@ -329,6 +321,141 @@ const pick = ({ assets, lent, owed, net }) => ({ assets, lent, owed, net });
   check("S1 sweep is not vacuous: over 2,000 points", compared > 2000, true);
   check("S1 sweep is not vacuous: a reversal on a billable card", billableReversalWorlds > 0, true);
   check(`S2 today parity: ${WORLDS} worlds`, parityMismatches, []);
+}
+
+// ---------- P1-P11: the last point is the Accounts net worth card, for a typed statement above its logged charges ----------
+{
+  const d1 = makeAccount("d1");
+  const card = makeCard("card");
+  const funded = opening("o1", "d1", 10000, at(2026, 0, 1));
+  const c1 = makeTxn("c1", "card", "payment", 300, at(2026, 2, 10));
+  const c2 = makeTxn("c2", "card", "payment", 200, at(2026, 2, 20));
+  // The April statement (due month index 3, cut-off Apr 5) typed above the 500 logged by then.
+  const april = { accountId: "card", year: 2026, month: 3, amount: 1200 };
+  const base = { accounts: [d1, card], ledger: [funded, c1, c2], billOverrides: [april], loans: [], today: TODAY };
+  const withLedger = (...rows) => ({ ...base, ledger: [...base.ledger, ...rows] });
+  const loanOut = makeTxn("out", "d1", "loan_out", -1000, at(2026, 1, 10), { loanId: "L" });
+  const loan = makeLoan("L", { accountId: "d1", lentAt: at(2026, 1, 10).toISOString(), interest: { type: "none" } });
+
+  // `before` is the previous month-end's owed for a world whose month-end path is meant to differ from today.
+  const prove = (id, world, { owed, today, before }) => {
+    const points = history(world);
+    const last = points.at(-1);
+    check(`${id} today = Accounts hero`, pick(last), heroNetWorth(world));
+    check(`${id} last point is today`, last.isToday, true);
+    check(`${id} today`, pick(last), today);
+    check(`${id} owed`, field(points, "owed"), owed);
+    if (before == null) {
+      check(`${id} month-end path = today`, pick(points.at(-2)), pick(last));
+    } else {
+      check(`${id} month-end owed differs from today`, [points.at(-2).owed, last.owed], [before, today.owed]);
+    }
+    const walked = world.accounts.find((account) => account.id === "card");
+    const rows = inEffectTransactions(world.ledger).filter((row) => row.accountId === "card");
+    const unlogged = cardLedger({ account: walked, txns: rows, billOverrides: world.billOverrides }).some((row) => row.kind === "unlogged");
+    check(`${id} statement is unlogged-heavy`, unlogged, true);
+    return points;
+  };
+
+  const p1 = prove("P1 closed cut-off", base, {
+    owed: [0, 0, 500, 1200, 1200],
+    today: { assets: 10000, lent: 0, owed: 1200, net: 8800 },
+  });
+  // The guard: the typed statement is above the logged charges, and April carries the typed amount, not the logged one.
+  check("P1 typed statement exceeds the logged charges", [april.amount > c1.amount + c2.amount, p1[3].owed], [true, april.amount]);
+
+  // `todayNetWorth` (the Accounts hero) is carried verbatim by today's point; the month-end points don't move.
+  const sentinel = { assets: 111, lent: 22, owed: 33, net: 100 };
+  const overridden = netWorthHistory({ ...base, todayNetWorth: sentinel });
+  check("P1 todayNetWorth override: today's point carries it verbatim", pick(overridden.at(-1)), sentinel);
+  check("P1 todayNetWorth override: today's point keeps its key and flag", [overridden.at(-1).key, overridden.at(-1).isToday], [p1.at(-1).key, true]);
+  check("P1 todayNetWorth override: month-end points unchanged", overridden.slice(0, -1), p1.slice(0, -1));
+
+  prove(
+    "P2 future cut-off",
+    {
+      ...base,
+      ledger: [funded, makeTxn("c3", "card", "payment", 400, at(2026, 4, 10))],
+      billOverrides: [{ accountId: "card", year: 2026, month: 5, amount: 900 }],
+    },
+    { owed: [0, 0, 0, 0, 900], today: { assets: 10000, lent: 0, owed: 900, net: 9100 }, before: 0 }
+  );
+
+  // March's -700 is #197's replay-pinned reading: a bill paid before its statement closed is a card credit at that
+  // month-end. Recorded, not to be "fixed".
+  prove(
+    "P3 early payment",
+    withLedger(
+      makeTxn("e1", "d1", "transfer", -1200, at(2026, 2, 30), { transferId: "x1" }),
+      makeTxn("e2", "card", "transfer", -1200, at(2026, 2, 30), { transferId: "x1", cycleYear: 2026, cycleMonth: 3 })
+    ),
+    { owed: [0, 0, -700, 0, 0], today: { assets: 8800, lent: 0, owed: 0, net: 8800 } }
+  );
+
+  prove("P4 flagged adjust", withLedger(makeTxn("a1", "card", "adjust", 300, at(2026, 2, 25), { isStatementAware: true })), {
+    owed: [0, 0, 800, 1500, 1500],
+    today: { assets: 10000, lent: 0, owed: 1500, net: 8500 },
+  });
+
+  prove("P5 legacy adjust", withLedger(makeTxn("a2", "card", "adjust", 700, at(2026, 3, 10))), {
+    owed: [0, 0, 500, 1200, 1200],
+    today: { assets: 10000, lent: 0, owed: 1200, net: 8800 },
+  });
+
+  const reversed = withLedger(makeReversal(c1, at(2026, 3, 20), "r1"));
+  prove("P6 reversed charge", reversed, {
+    owed: [0, 0, 500, 1200, 1200],
+    today: { assets: 10000, lent: 0, owed: 1200, net: 8800 },
+  });
+  check(
+    "P6 raw-ledger trap is real",
+    accountBalances({ accounts: reversed.accounts, transactions: reversed.ledger, billOverrides: reversed.billOverrides }).card,
+    900
+  );
+
+  prove(
+    "P7 archived card",
+    {
+      ...base,
+      accounts: [d1, makeCard("card", { archivedAt: at(2026, 4, 1).toISOString() })],
+      billOverrides: [april, { accountId: "card", year: 2026, month: 4, amount: 2000 }],
+    },
+    { owed: [0, 0, 500, 1200, 1200], today: { assets: 10000, lent: 0, owed: 1200, net: 8800 } }
+  );
+
+  prove(
+    "P8 rounding",
+    {
+      ...base,
+      ledger: [
+        opening("o1", "d1", 0.1, at(2026, 0, 1)),
+        makeTxn("i1", "d1", "income", 0.2, at(2026, 0, 1, 11)),
+        makeTxn("r1", "card", "payment", 333.33, at(2026, 2, 11)),
+        makeTxn("r2", "card", "payment", 333.33, at(2026, 2, 12)),
+        makeTxn("r3", "card", "payment", 333.33, at(2026, 2, 13)),
+      ],
+      billOverrides: [{ ...april, amount: 1000.1 }],
+    },
+    { owed: [0, 0, 999.99, 1000.1, 1000.1], today: { assets: 0.3, lent: 0, owed: 1000.1, net: -999.8 } }
+  );
+
+  // Four points: the statement closes today, so today already owes 1200 while March's month-end still owes 500.
+  prove(
+    "P9 today = cut-off day",
+    { ...base, today: "2026-04-05" },
+    { owed: [0, 0, 500, 1200], today: { assets: 10000, lent: 0, owed: 1200, net: 8800 }, before: 500 }
+  );
+
+  const lent = { ...withLedger(loanOut), loans: [loan] };
+  prove("P10 with a loan", lent, {
+    owed: [0, 0, 500, 1200, 1200],
+    today: { assets: 9000, lent: 1000, owed: 1200, net: 8800 },
+  });
+
+  prove("P11 combined", { ...lent, ledger: [...lent.ledger, makeReversal(c1, at(2026, 3, 20), "r1")] }, {
+    owed: [0, 0, 500, 1200, 1200],
+    today: { assets: 9000, lent: 1000, owed: 1200, net: 8800 },
+  });
 }
 
 // ---------- benchmark ----------

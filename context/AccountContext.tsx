@@ -22,7 +22,7 @@ import {
   getAll as getAllTransactions,
   insert as insertTransaction,
   insertMany as insertTransactions,
-  remove as removeTransactions,
+  removeIncome,
   insertReversals,
   removeTransfer,
   replaceTransfer,
@@ -51,6 +51,8 @@ import { OverdraftError } from "@/utils/accounts/OverdraftError";
 import { buildReversal } from "@/utils/reversals/buildReversal";
 import { inEffectTransactions } from "@/utils/reversals/inEffectTransactions";
 import { withReversals } from "@/utils/reversals/withReversals";
+
+const LOAN_INCOME_ERROR = "Edit this Overpayment income from its loan";
 
 interface State {
   accounts: Account[];
@@ -293,19 +295,10 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
 
   const addAccount = useMemoizedFn(async (input: AccountInput, openingBalance: number) => {
     const logoUri = input.logoUri ? await saveAccountLogo(input.logoUri) : null;
-    const account = await insertAccount({ ...input, logoUri });
+    const { account, openingTransaction } = await insertAccount({ ...input, logoUri }, round(openingBalance, 2));
     dispatch({ type: "ADD_ACCOUNT", payload: account });
-    const amount = round(openingBalance, 2);
-    if (amount !== 0) {
-      const txn = await insertTransaction({
-        ...emptyTxnFields(),
-        accountId: account.id,
-        kind: "adjust",
-        amount,
-        note: "Opening balance",
-        createdAt: account.createdAt,
-      });
-      dispatch({ type: "ADD_TRANSACTIONS", payload: [txn] });
+    if (openingTransaction) {
+      dispatch({ type: "ADD_TRANSACTIONS", payload: [openingTransaction] });
     }
     return account;
   });
@@ -346,6 +339,9 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const nameOf = useCallback((id: string) => nameById.get(id) ?? DELETED_ACCOUNT, [nameById]);
 
   const deleteAccount = useMemoizedFn(async (id: string) => {
+    if (id === CASH_ACCOUNT_ID) {
+      throw new Error("Cash can't be deleted");
+    }
     const logoUri = state.accounts.find((a) => a.id === id)?.logoUri;
     await removeAccount(id);
     if (logoUri) {
@@ -399,6 +395,9 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     if (!existing) {
       throw new Error("Income not found");
     }
+    if (existing.loanId != null) {
+      throw new Error(LOAN_INCOME_ERROR);
+    }
     const amount = round(input.amount, 2);
     const error = overdraftError([{ accountId: input.accountId, amount }], (t) => t.id === id);
     if (error) {
@@ -423,12 +422,17 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   });
 
   const deleteIncome = useMemoizedFn(async (id: string) => {
+    // The raw ledger: a reversed loan income isn't in `transactions`.
+    const existing = state.ledger.find((t) => t.id === id);
+    if (existing?.loanId != null) {
+      throw new Error(LOAN_INCOME_ERROR);
+    }
     const error = overdraftError([], (t) => t.id === id);
     if (error) {
       throw error;
     }
     const removedIds = [...withReversals(state.ledger, [id])];
-    await removeTransactions([id]);
+    await removeIncome(id);
     dispatch({ type: "REMOVE_TRANSACTIONS", payload: removedIds });
   });
 

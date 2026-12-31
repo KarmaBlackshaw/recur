@@ -56,12 +56,22 @@ export const AppConfirmSheet = forwardRef<AppConfirmSheetRef, Props>(function Ap
   }
 
   return (
-    <AppBottomSheet ref={sheetRef} title={title} snapPoints={CONTENT_HEIGHT_SNAP} onDismiss={handleDismiss}>
+    <AppBottomSheet ref={sheetRef} title={title} snapPoints={CONTENT_HEIGHT_SNAP} scrollable onDismiss={handleDismiss}>
       <View className="px-4 pb-4">
         {children}
         <View className="mt-4 gap-2">
-          <AppButton label={confirmLabel} onPress={confirm} disabled={isConfirmDisabled} />
-          <AppButton label="Cancel" variant="ghost" onPress={() => sheetRef.current?.dismiss()} />
+          <AppButton
+            testID="confirm-sheet-confirm"
+            label={confirmLabel}
+            onPress={confirm}
+            disabled={isConfirmDisabled}
+          />
+          <AppButton
+            testID="confirm-sheet-cancel"
+            label="Cancel"
+            variant="ghost"
+            onPress={() => sheetRef.current?.dismiss()}
+          />
         </View>
       </View>
     </AppBottomSheet>

@@ -1,0 +1,83 @@
+name: Privacy policy pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [staging]
+    paths:
+      - store/google-play/privacy-policy.md
+      - scripts/build-privacy-policy-page.mjs
+      - .github/workflows/privacy-policy-pages.yml
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_deploy: ${{ steps.config.outputs.should_deploy }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - id: config
+        env:
+          PRIVACY_CONTACT_EMAIL: ${{ secrets.PRIVACY_CONTACT_EMAIL }}
+          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          missing=()
+          if [ -z "${PRIVACY_CONTACT_EMAIL//[[:space:]]/}" ]; then
+            missing+=("secret PRIVACY_CONTACT_EMAIL")
+          fi
+          if [ -z "${PRIVACY_EFFECTIVE_DATE//[[:space:]]/}" ]; then
+            missing+=("variable PRIVACY_EFFECTIVE_DATE")
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keys=$(printf '%s, ' "${missing[@]}")
+          keys="${keys%, }"
+          echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Privacy policy deploy failed: missing $keys. Add them under Settings → Secrets and variables → Actions." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Privacy policy deploy failed: missing $keys. Add them under Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          {
+            echo "## Privacy policy deploy skipped"
+            echo
+            echo "Privacy policy deploy skipped — missing $keys. Add them under Settings → Secrets and variables → Actions."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.config.outputs.should_deploy == 'true'
+        env:
+          PRIVACY_CONTACT_EMAIL: ${{ secrets.PRIVACY_CONTACT_EMAIL }}
+          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
+        run: node scripts/build-privacy-policy-page.mjs dist/privacy-policy-site
+      - if: steps.config.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/privacy-policy-site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - id: deployment
+        uses: actions/deploy-pages@v5

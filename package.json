@@ -50,6 +50,7 @@
   },
   "scripts": {
     "postinstall": "patch-package",
+    "test": "node scripts/run-checks.mjs",
     "start": "expo start",
     "start:wt": "bash scripts/expo-wt.sh",
     "android": "rm -rf \"${TMPDIR:-/tmp}/metro-cache\" && CI=0 expo run:android",

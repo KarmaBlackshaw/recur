@@ -257,6 +257,11 @@ export interface TransferTemplate {
 
 export type TransferTemplateInput = Omit<TransferTemplate, "id" | "createdAt">;
 
+export interface TAppLockPrefs {
+  isEnabled: boolean;
+  lockAfterMinutes: number;
+}
+
 export interface NetWorth {
   assets: number;
   lent: number;

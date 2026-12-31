@@ -4,6 +4,7 @@ import { keyBy, orderBy } from "@/utils/collections";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
 import { round } from "@/utils/round";
+import { isExcessFolded } from "@/utils/loans/isExcessFolded";
 import type { IncomeEntry } from "@/utils/usePaidLedger";
 import type { AccountTransaction, Loan, TRepayment } from "@/types";
 
@@ -47,7 +48,9 @@ export function useLoanActivity(incomeEntries: readonly IncomeEntry[]): LoanFeed
     const repaid = loans.repayments.map((repayment): RepaymentActivityEntry => {
       const candidate = repayment.excess != null ? incomeById[repayment.excess.id] : undefined;
       const excess =
-        candidate != null && dayjs(candidate.effDate).isSame(dayjs(repayment.paidAt), "day") ? candidate : undefined;
+        candidate != null && isExcessFolded({ excessAt: candidate.effDate, paidAt: repayment.paidAt })
+          ? candidate
+          : undefined;
       return {
         kind: "repayment",
         key: `repayment:${repayment.id}`,

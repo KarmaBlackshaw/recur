@@ -97,6 +97,15 @@ export function makeReversal(original, when, id) {
   return { id, ...buildReversal(original, when.toISOString()) };
 }
 
+// The one composition both oracles share: balances → accounts net worth, loan summaries → lent, combined. Callers pick
+// the loans (`replayPoint` keeps loans reverted after its date, `heroNetWorth` only the unreverted ones).
+function composeNetWorth({ accounts, transactions, billOverrides, loans, today }) {
+  return combineNetWorth(
+    accountsNetWorth(accounts, accountBalances({ accounts, transactions, billOverrides })),
+    lentTotal(loans, loanSummaries({ loans, transactions, today }))
+  );
+}
+
 // The independent per-date answer, built only from the live pipeline (what the contexts run for "today") on the facts
 // dated up to `ms`.
 export function replayPoint(world, ms, day) {
@@ -107,14 +116,21 @@ export function replayPoint(world, ms, day) {
     const card = cards.get(o.accountId);
     return card != null && dayjs(billDates(card.statementDay, card.dueDay, o.year, o.month).cutoff).endOf("day").valueOf() <= ms;
   });
-  const balances = accountBalances({ accounts: world.accounts, transactions, billOverrides });
   const live = world.loans.filter(
     (loan) => dayjs(loan.lentAt).valueOf() <= ms && !(loan.revertedAt != null && dayjs(loan.revertedAt).valueOf() <= ms)
   );
-  return combineNetWorth(
-    accountsNetWorth(world.accounts, balances),
-    lentTotal(live, loanSummaries({ loans: live, transactions, today: day }))
-  );
+  return composeNetWorth({ accounts: world.accounts, transactions, billOverrides, loans: live, today: day });
+}
+
+// What the Accounts net worth card shows for a world, composed the way the app does and the single copy the checks use:
+// `AccountContext` (`transactions = inEffectTransactions(state.ledger)`, `accountBalances({ accounts, transactions,
+// billOverrides })`, `accountsNetWorth`), `LoanContext` (`activeLoans`, the loans with `revertedAt == null`, and
+// `loanSummaries({ loans: activeLoans, transactions, today })`) and `utils/useNetWorth.ts`
+// (`combineNetWorth(netWorth, lentTotal(loans, summaries))`).
+export function heroNetWorth({ accounts, ledger, billOverrides, loans, today }) {
+  const transactions = inEffectTransactions(ledger);
+  const active = loans.filter((loan) => loan.revertedAt == null);
+  return composeNetWorth({ accounts, transactions, billOverrides, loans: active, today });
 }
 
 // ---------- seeded generation ----------

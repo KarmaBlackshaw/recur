@@ -31,6 +31,7 @@ import { useAppStart } from "@/utils/startup/useAppStart";
 import { startupScreen } from "@/utils/startup/startupScreen";
 import type { TAppLockPrefs } from "@/types";
 import "@/global.css";
+import "@/utils/webCssInterop";
 
 SplashScreen.preventAutoHideAsync();
 

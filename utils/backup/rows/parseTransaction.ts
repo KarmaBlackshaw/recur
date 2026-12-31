@@ -1,5 +1,14 @@
 import { TRANSACTION_KIND_LABEL, type AccountTransaction } from "@/types";
-import { isFiniteNumber, isInteger, isKeyOf, isMonthIndex, isOptional, isRecord, isString } from "@/utils/backup/guards";
+import {
+  isBoolean,
+  isFiniteNumber,
+  isInteger,
+  isKeyOf,
+  isMonthIndex,
+  isOptional,
+  isRecord,
+  isString,
+} from "@/utils/backup/guards";
 import type { TAllFields } from "@/utils/backup/types";
 
 export function parseTransaction(value: unknown): AccountTransaction | null {
@@ -20,6 +29,7 @@ export function parseTransaction(value: unknown): AccountTransaction | null {
     loanId,
     reversesId,
     repaymentId,
+    isStatementAware,
     createdAt,
   } = value;
   if (
@@ -39,6 +49,7 @@ export function parseTransaction(value: unknown): AccountTransaction | null {
     !isOptional(loanId, isString) ||
     !isOptional(reversesId, isString) ||
     !isOptional(repaymentId, isString) ||
+    !isOptional(isStatementAware, isBoolean) ||
     !isOptional(cycleYear, isInteger) ||
     !isOptional(cycleMonth, isMonthIndex)
   ) {
@@ -61,6 +72,7 @@ export function parseTransaction(value: unknown): AccountTransaction | null {
     loanId: loanId ?? null,
     reversesId: reversesId ?? null,
     repaymentId: repaymentId ?? null,
+    isStatementAware: Boolean(isStatementAware),
     createdAt,
   };
   return row;

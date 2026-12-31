@@ -27,7 +27,7 @@ export type TAllFields<T> = { [K in keyof Required<T>]: T[K] };
 export type BackupAccount = Omit<Account, "bank"> & { bank: string | null };
 
 export interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
   exportedAt: string;
   expenses: Expense[];
   categories: string[];

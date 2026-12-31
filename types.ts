@@ -196,6 +196,8 @@ export interface AccountTransaction {
   loanId: string | null;
   reversesId: string | null;
   repaymentId: string | null;
+  // true only on rows Adjust balance writes from this fix on; false on every other row and every older one
+  isStatementAware: boolean;
   createdAt: string;
 }
 
@@ -236,6 +238,7 @@ export interface TransferInput {
   incomeAccountId: string;  // where the income lands — usually To
   note: string | null;
   createdAt?: string;       // when it happened; defaults to now
+  bill?: { year: number; month: number }; // card bill this pays, by due month (0-based); only for a credit-card To
 }
 
 // A saved transfer the Transfer form can fill itself from. Never carries a date: using one always transfers now.

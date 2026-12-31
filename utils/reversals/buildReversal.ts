@@ -20,6 +20,7 @@ export function buildReversal(original: AccountTransaction, now: string): Omit<A
     loanId: original.loanId,
     reversesId: original.id,
     repaymentId: original.repaymentId,
+    isStatementAware: original.isStatementAware,
     createdAt: isNowBeforeOriginal ? original.createdAt : now,
   };
 }

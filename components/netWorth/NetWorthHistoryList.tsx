@@ -117,7 +117,7 @@ export function NetWorthHistoryList({
             caption={rowCaption(item.delta, isAmountHidden)}
             captionTone={captionToneOf(item.delta)}
             onPress={() => selectRow(item.index)}
-            accessibilityLabel={`${item.title}, ${amount}`}
+            testID={`net-worth-row-${item.key}`}
           />
         );
       }}

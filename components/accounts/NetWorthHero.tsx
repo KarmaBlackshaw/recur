@@ -6,7 +6,6 @@ import { AppHeroAmount } from "@/components/ui/AppHeroAmount";
 import { AppHeroFooterRow } from "@/components/ui/AppHeroFooterRow";
 import { NetWorthParts } from "@/components/netWorth/NetWorthParts";
 import { useNetWorth } from "@/utils/useNetWorth";
-import { netWorthParts } from "@/utils/netWorth/netWorthParts";
 import { signedAmount } from "@/utils/signedAmount";
 import { colors } from "@/constants/theme";
 import { HIDDEN_AMOUNT } from "@/constants/accounts";
@@ -19,11 +18,7 @@ interface NetWorthHeroProps {
 export function NetWorthHero({ isAmountHidden = false, onHistoryPress }: NetWorthHeroProps) {
   const { assets, lent, owed, net } = useNetWorth();
   const isNegative = net < 0;
-  const netText = signedAmount(net);
   const displayAmount = (value: number) => (isAmountHidden ? HIDDEN_AMOUNT : signedAmount(value));
-  const partsLabel = netWorthParts({ assets, lent, owed })
-    .map(({ label, value }) => `${label} ${signedAmount(value)}`)
-    .join(", ");
 
   return (
     <View
@@ -32,7 +27,7 @@ export function NetWorthHero({ isAmountHidden = false, onHistoryPress }: NetWort
       }`}
       testID="accounts-net-worth"
     >
-      <View className="px-4 pt-4 pb-3" accessible accessibilityLabel={`Net worth ${netText}. ${partsLabel}`}>
+      <View className="px-4 pt-4 pb-3">
         <AppText variant="overline">Net worth</AppText>
         <View className="flex-row items-center gap-2 mt-1">
           {isNegative && <Feather name="alert-triangle" size={20} color={colors.overdue} />}

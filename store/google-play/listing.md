@@ -30,7 +30,7 @@ node -e 'const fs=require("fs");const d="store/google-play/listing/";for(const [
 
 - The store name is `Recur - Bills & Expenses` (ASCII hyphen). `app-name.txt` is the one source of truth. `expo.name` stays `Recur`.
 - The copy describes only features that ship on `staging` today. Nothing from the open PRs numbered 188 to 195.
-- The short description and the opening of the full description carry the feature graphic's promise (see what is due, mark it paid in a tap or two) and say plainly that Recur records payments and moves no money (D28, h19 F7). The graphic copy is unchanged (D23).
+- The short description and the opening of the full description carry the feature graphic's promise (see what is due, mark it paid in a tap or two) and say plainly that Recur records payments and moves no money (D28, h19 F7). The graphic's headline is "See what's due, mark it paid." (owner, PR #199; supersedes D23).
 - Generic account and bill names only. No bank, e-wallet, utility or streaming brand.
 - Loans is described as a personal IOU tracker. The copy says Recur does not lend money, send money or process payments.
 - The privacy line says Recur does not send data anywhere and names the two ways a copy can leave the phone: an exported backup and Android's own device backup.

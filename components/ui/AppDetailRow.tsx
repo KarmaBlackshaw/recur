@@ -11,16 +11,18 @@ interface AppDetailRowProps {
   tone?: RowTone;
   onPress?: () => void;
   testID?: string;
+  // Emphasises the value (e.g. an "Available" or "Total" line).
+  isBold?: boolean;
 }
 
 const ROW_CLASS = "flex-row justify-between gap-4 py-1.5";
 
-export function AppDetailRow({ label, value, tone = "neutral", onPress, testID }: AppDetailRowProps) {
+export function AppDetailRow({ label, value, tone = "neutral", onPress, testID, isBold = false }: AppDetailRowProps) {
   const content = (
     <>
       <AppText variant="meta">{label}</AppText>
       <View className="shrink flex-row items-center gap-1">
-        <AppText variant="body-medium" className={`shrink text-right ${AMOUNT_TONE[tone]}`}>{value}</AppText>
+        <AppText variant={isBold ? "body-bold" : "body-medium"} className={`shrink text-right ${AMOUNT_TONE[tone]}`}>{value}</AppText>
         {onPress && <Feather name="chevron-right" size={16} color={colors.textMuted} />}
       </View>
     </>

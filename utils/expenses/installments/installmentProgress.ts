@@ -13,6 +13,7 @@ export interface InstallmentProgress {
   billedAmount: number;
   remainingAmount: number;
   nextUnbilled: InstallmentCycle | null;
+  unbilledCount: number; // cycles inside the (possibly capped) end with status !== "paid" AND left > 0
 }
 
 export function installmentProgress(expense: Expense, ledger: InstallmentLedger): InstallmentProgress {
@@ -29,5 +30,6 @@ export function installmentProgress(expense: Expense, ledger: InstallmentLedger)
     billedAmount: round(billed, 2),
     remainingAmount: round(remaining, 2),
     nextUnbilled: cycles.find(({ status }) => status !== "paid") ?? null,
+    unbilledCount: cycles.filter(({ status, left }) => status !== "paid" && (left ?? 0) > 0).length,
   };
 }

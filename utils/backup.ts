@@ -19,6 +19,7 @@ import { getPreference, setPreference } from '@/db/preferences';
 import { backfillHistory, getDB } from '@/db/schema';
 import { withWriteTransaction } from '@/db/withWriteTransaction';
 import { CASH_ACCOUNT_ID } from '@/constants/accounts';
+import { MIN_PLAN_MONTHS } from '@/utils/expenses/installments/planMonthBounds';
 import { PREF_LAST_BACKUP_AT } from '@/constants/preferences';
 import { LOGO_DIR } from '@/utils/accountLogo/logoDir';
 import { resolveAccountLogo } from '@/utils/accountLogo/resolveAccountLogo';
@@ -152,8 +153,9 @@ function isValidExpense(value: unknown): value is Expense {
     REQUIRED_EXPENSE_FIELDS.every((field) => value[field] !== undefined && value[field] !== null) &&
     typeof value.recurrence === 'string' &&
     RECURRENCES.includes(value.recurrence) &&
+    // No upper bound: the v13 format shipped without one, so a file that restored then still restores.
     (value.installmentMonths == null ||
-      (typeof value.installmentMonths === 'number' && Number.isSafeInteger(value.installmentMonths) && value.installmentMonths >= 2)) &&
+      (typeof value.installmentMonths === 'number' && Number.isSafeInteger(value.installmentMonths) && value.installmentMonths >= MIN_PLAN_MONTHS)) &&
     (value.installmentTotal == null ||
       (typeof value.installmentTotal === 'number' && Number.isFinite(value.installmentTotal) && value.installmentTotal > 0))
   );

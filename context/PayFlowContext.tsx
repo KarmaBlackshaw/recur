@@ -61,6 +61,8 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   const {
     getBillProgress,
     getMonthStatus,
+    getInstallmentSchedule,
+    isPlanPaidOffEarly,
     payMonth,
     payPart,
     updatePayment,
@@ -118,6 +120,30 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     return run(`mark ${title} ${verb}`, `${title}${cycleSuffix(year, month)} marked ${verb}`, write);
   }
 
+  // The Alert copy for reverting an early payoff: the plan's end month is the payoff month, and the revert reopens the
+  // plan. Null for every other month, so those Alerts stay as they are.
+  function payoffRevertAlert(
+    expense: Expense,
+    year: number,
+    month: number,
+    charged: number
+  ): { title: string; message: string } | null {
+    if (!isPlanPaidOffEarly(expense) || expense.endYear !== year || expense.endMonth !== month) {
+      return null;
+    }
+    // After the reopen the payoff month bills again, so what's left is every cycle after the last other frozen one.
+    const schedule = getInstallmentSchedule(expense);
+    const frozenIndexes = schedule
+      .filter((cycle) => (cycle.year !== year || cycle.month !== month) && (cycle.status === "paid" || cycle.paid > 0))
+      .map(({ index }) => index);
+    const totalMonths = schedule[0]?.totalMonths ?? 0;
+    const left = totalMonths - (frozenIndexes.length === 0 ? 0 : Math.max(...frozenIndexes) + 1);
+    return {
+      title: "Revert early payoff?",
+      message: `The ${formatAmount(charged)} charge is reversed and ${expenseTitle(expense)} goes back to monthly bills: ${left} ${left === 1 ? "month" : "months"} left.`,
+    };
+  }
+
   function presentPaySheet(target: PayTarget, footer?: SheetFooter): void {
     setParked(null);
     paySheetRef.current?.present(target, footer);
@@ -156,11 +182,12 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
           ? " The payment stays in the account history, marked as reverted."
           : ` ${count === 2 ? "Both" : `All ${count}`} payments stay in the account history, marked as reverted.`;
     const message = `${paidText}${dayjs(new Date(year, month, 1)).format("MMMM")} goes back to unpaid.${kept}`;
+    const payoff = payoffRevertAlert(expense, year, month, paid);
     return new Promise((resolve) => {
-      Alert.alert(`Mark "${title}" unpaid?`, message, [
+      Alert.alert(payoff?.title ?? `Mark "${title}" unpaid?`, payoff?.message ?? message, [
         { text: "Cancel", style: "cancel", onPress: () => resolve() },
         {
-          text: "Mark unpaid",
+          text: payoff ? "Revert payoff" : "Mark unpaid",
           style: "destructive",
           onPress: async () => {
             await mark(expense, year, month, "unpaid", () => unpayMonth(expense.id, year, month));
@@ -182,8 +209,9 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
         ? ` ${dayjs(new Date(year, month, 1)).format("MMMM")} goes back to unpaid.`
         : "";
     const message = `${formatAmount(Math.abs(payment.amount))} paid ${dayjs(payment.createdAt).format("MMM D")}.${reopens} The payment stays in the account history, marked as reverted.`;
+    const payoff = payoffRevertAlert(expense, year, month, Math.abs(payment.amount));
     return new Promise((resolve) => {
-      Alert.alert("Revert payment?", message, [
+      Alert.alert(payoff?.title ?? "Revert payment?", payoff?.message ?? message, [
         { text: "Cancel", style: "cancel", onPress: () => resolve() },
         {
           text: "Revert",
@@ -231,7 +259,7 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
       },
       revertPayment,
     }),
-    [getBillProgress, getMonthStatus, getPayments, payMonth, unpayMonth, revertPaymentRow, snackbar]
+    [getBillProgress, getMonthStatus, getInstallmentSchedule, isPlanPaidOffEarly, getPayments, payMonth, unpayMonth, revertPaymentRow, snackbar]
   );
 
   async function confirm({ expense, year, month, paymentId }: PayTarget, { mode, ...payment }: PayConfirmation) {

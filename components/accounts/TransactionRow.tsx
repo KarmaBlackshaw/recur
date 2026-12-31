@@ -35,6 +35,8 @@ interface Props {
   original?: AccountTransaction;
   onPress?: () => void;
   rightAction?: SwipeAction;
+  statementMode?: boolean;
+  statementLabel?: { title: string; meta?: string };
 }
 
 function titleOf(transaction: AccountTransaction, borrower: string | undefined, isBillPayment: boolean) {
@@ -75,24 +77,31 @@ export function TransactionRow({
   original,
   onPress,
   rightAction,
+  statementMode = false,
+  statementLabel,
 }: Props) {
   const { borrowerOf } = useLoans();
   const isReversal = transaction.kind === "reversal";
   const isReverted = reversal != null;
   const isInert = isReversal || isReverted;
-  const title = isReversal
+  const label = statementMode ? statementLabel : undefined;
+  const defaultTitle = isReversal
     ? reversalTitleOf(original, borrowerOf, isBillPayment)
     : titleOf(transaction, borrowerOf(transaction.loanId), isBillPayment);
+  const title = label?.title ?? defaultTitle;
   const source = isReversal ? original : transaction;
   const icon = isReversal
     ? categoryIcon(null, KIND_ICON.reversal)
     : categoryIcon(transaction.category, KIND_ICON[transaction.kind]);
   const isMoneyIn = accountType === "credit" ? transaction.amount < 0 : transaction.amount > 0;
   const signed = `${transaction.amount < 0 ? "−" : "+"}${formatAmount(Math.abs(transaction.amount))}`;
-  const time = dayjs(transaction.createdAt).format("h:mm A");
-  const meta = [source?.category, source?.note].filter(Boolean).join(" · ") || undefined;
+  const time = dayjs(transaction.createdAt).format(label ? "MMM D" : "h:mm A");
+  const defaultMeta = [source?.category, source?.note].filter(Boolean).join(" · ") || undefined;
+  const meta = label ? label.meta : defaultMeta;
   const caption = reversal != null ? `Reverted ${dayjs(reversal.createdAt).format("MMM D")}` : time;
-  const details = [source?.category, source?.note, caption].filter(Boolean).join(", ");
+  const details = label
+    ? [label.meta, caption].filter(Boolean).join(", ")
+    : [source?.category, source?.note, caption].filter(Boolean).join(", ");
   const rowAction = isInert ? undefined : rightAction;
   const rowPress = isInert ? undefined : onPress;
 

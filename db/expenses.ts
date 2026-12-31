@@ -6,6 +6,7 @@ import { newId } from "@/db/accountTransactions";
 import type { Expense, Status } from "@/types";
 import { installmentEndMonth } from "@/utils/expenses/installments/installmentEndMonth";
 import { isInstallment } from "@/utils/expenses/installments/isInstallment";
+import type { TPlanColumns } from "@/utils/expenses/installments/installmentRevision";
 
 const COLUMNS =
   "id, name, category, amount, dueDay, recurrence, status, is_variable, reminder_days_before, notes, createdAt, paid_date, start_year, start_month, end_year, end_month, account_id, installment_months, installment_total";
@@ -150,4 +151,12 @@ export async function update(txn: SQLiteDatabase, id: string, e: ExpenseFields):
 // Deletes the expense; its months go with it (ON DELETE CASCADE).
 export async function remove(txn: SQLiteDatabase, id: string): Promise<void> {
   await txn.runAsync("DELETE FROM expenses WHERE id = ?", [id]);
+}
+
+// Writes the five canonical plan columns verbatim.
+export async function setPlanColumns(txn: SQLiteDatabase, id: string, columns: TPlanColumns): Promise<void> {
+  await txn.runAsync(
+    "UPDATE expenses SET end_year=?, end_month=?, installment_months=?, installment_total=?, amount=? WHERE id=?",
+    [columns.endYear, columns.endMonth, columns.installmentMonths, columns.installmentTotal, columns.amount, id]
+  );
 }

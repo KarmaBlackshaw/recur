@@ -6,6 +6,7 @@ import dayjs from "dayjs";
 import { AppText } from "@/components/ui/AppText";
 import { colors } from "@/constants/theme";
 import { useAccounts } from "@/context/AccountContext";
+import { useExpenses } from "@/context/ExpenseContext";
 import { suggestCard } from "@/utils/accounts/suggestCard";
 import { countLabel } from "@/utils/countLabel";
 import { formatShortDate } from "@/utils/dates/formatShortDate";
@@ -13,11 +14,13 @@ import { formatShortDate } from "@/utils/dates/formatShortDate";
 // Home's "Use today" line: the credit card a purchase made today gets the most days on before its bill is due.
 export function CardSuggestion({ today }: { today: Date }) {
   const { activeAccounts, getBalance, transactions, billOverrides } = useAccounts();
+  const { getUnbilledHold } = useExpenses();
 
   // getBalance keeps its identity; a balance now depends on transactions, bill overrides and accounts, so those re-rank the cards.
+  // getUnbilledHold changes identity with the plan holds, so it re-ranks them too.
   const suggestion = useMemo(
-    () => suggestCard({ accounts: activeAccounts, getBalance, today }),
-    [activeAccounts, getBalance, transactions, billOverrides, today]
+    () => suggestCard({ accounts: activeAccounts, getBalance, getUnbilledHold, today }),
+    [activeAccounts, getBalance, getUnbilledHold, transactions, billOverrides, today]
   );
 
   if (suggestion == null) {

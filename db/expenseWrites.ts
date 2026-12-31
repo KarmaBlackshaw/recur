@@ -2,9 +2,10 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import { getDB } from "@/db/schema";
 import { withWriteTransaction } from "@/db/withWriteTransaction";
 import { writeLedgerChange, type TLedgerChange } from "@/db/accountTransactions";
-import { insert, remove, update, type ExpenseFields } from "@/db/expenses";
+import { insert, remove, setPlanColumns, update, type ExpenseFields } from "@/db/expenses";
 import { setMonth, upsertMonthlyAmount } from "@/db/expenseMonths";
 import type { AccountTransaction, Expense, MonthStatus } from "@/types";
+import type { TPlanColumns } from "@/utils/expenses/installments/installmentRevision";
 
 export interface TMonthAmount {
   year: number;
@@ -60,4 +61,18 @@ export async function setMonthState(month: MonthStatus, ledger?: TLedgerChange):
 
 export async function removeExpense(id: string, ledger?: TLedgerChange): Promise<AccountTransaction[]> {
   return write((txn) => remove(txn, id), ledger);
+}
+
+// One write(): setPlanColumns → setMonth (if any) → writeLedgerChange.
+export async function setPlanState(
+  plan: { expenseId: string; columns: TPlanColumns },
+  month: MonthStatus | null,
+  ledger?: TLedgerChange
+): Promise<AccountTransaction[]> {
+  return write(async (txn) => {
+    await setPlanColumns(txn, plan.expenseId, plan.columns);
+    if (month) {
+      await setMonth(txn, month.expenseId, month.year, month.month, month.status, month.amount ?? null, month.paidAt ?? null);
+    }
+  }, ledger);
 }

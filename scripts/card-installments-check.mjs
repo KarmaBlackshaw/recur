@@ -5,7 +5,7 @@
 // Spec: docs/research/components/card-installments-p1/installments-check.spec.md. Made-up data only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 import dayjs from "dayjs";
 
 // expo-file-system/legacy and the system screens, stubbed over one in-memory file map: exportBackup writes its JSON
@@ -34,6 +34,17 @@ export async function pickDocument() {
   return { canceled: false, assets: [{ uri: globalThis.__recurPickUri }] };
 }
 export async function shareFile() {}
+export async function requestNotificationPermission() {
+  return { status: "denied" };
+}
+`;
+// utils/notifications.ts loads react-native's Platform and expo-notifications; only its pure reminder builders run here.
+const reactNativeStub = `export const Platform = { OS: "android" };`;
+const notificationsStub = `
+export const SchedulableTriggerInputTypes = { DATE: "date" };
+export async function cancelAllScheduledNotificationsAsync() {}
+export async function setNotificationCategoryAsync() {}
+export async function scheduleNotificationAsync() {}
 `;
 const stubUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 globalThis.__recurFiles = new Map();
@@ -49,6 +60,12 @@ registerHooks({
     }
     if (specifier === "@/utils/systemScreens") {
       return { url: stubUrl(systemScreensStub), shortCircuit: true };
+    }
+    if (specifier === "react-native") {
+      return { url: stubUrl(reactNativeStub), shortCircuit: true };
+    }
+    if (specifier === "expo-notifications") {
+      return { url: stubUrl(notificationsStub), shortCircuit: true };
     }
     if (specifier.startsWith("@/")) {
       return nextResolve(new URL(`${specifier.slice(2)}.ts`, root).href, context);
@@ -66,6 +83,11 @@ const { installmentProgress } = await import("../utils/expenses/installments/ins
 const { endPlanMonth } = await import("../utils/expenses/installments/endPlanMonth.ts");
 const { isInstallment } = await import("../utils/expenses/installments/isInstallment.ts");
 const { unbilledInstallmentHolds } = await import("../utils/expenses/installments/unbilledInstallmentHolds.ts");
+const { installmentSplit } = await import("../utils/expenses/installments/installmentSplit.ts");
+const { isFrozenMonth } = await import("../utils/expenses/isFrozenMonth.ts");
+const { validateInstallmentEdit } = await import("../utils/expenses/installments/validateInstallmentEdit.ts");
+const { installmentRevision } = await import("../utils/expenses/installments/installmentRevision.ts");
+const { isPaidOffEarly } = await import("../utils/expenses/installments/isPaidOffEarly.ts");
 const { displayAmountOf } = await import("../utils/expenses/displayAmountOf.ts");
 const { billProgressOf } = await import("../utils/expenses/billProgressOf.ts");
 const { canPayPart } = await import("../utils/expenses/billProgress.ts");
@@ -78,8 +100,35 @@ const { toCents } = await import("../utils/accounts/toCents.ts");
 const { inEffectTransactions } = await import("../utils/reversals/inEffectTransactions.ts");
 const { buildReversal } = await import("../utils/reversals/buildReversal.ts");
 const { billDates, billForPurchase, openCardBills } = await import("../utils/cardBills.ts");
-const { OVERDUE_LOOKBACK_MONTHS } = await import("../utils/computeDueBills.ts");
+const { OVERDUE_LOOKBACK_MONTHS, computeDueBills } = await import("../utils/computeDueBills.ts");
 const { round } = await import("../utils/round.ts");
+const { planPayoff } = await import("../utils/expenses/installments/planPayoff.ts");
+const { planReopen } = await import("../utils/expenses/installments/planReopen.ts");
+const { endPlanColumns } = await import("../utils/expenses/installments/endPlanColumns.ts");
+const { payoffTargetCycle } = await import("../utils/expenses/installments/payoffTargetCycle.ts");
+const { payoffDateBounds } = await import("../utils/expenses/installments/payoffDateBounds.ts");
+const { canEndInstallmentPlan } = await import("../utils/expenses/installments/canEndInstallmentPlan.ts");
+const { isPayoffCharge } = await import("../utils/expenses/installments/isPayoffCharge.ts");
+const { isEmptyInstallmentCycle } = await import("../utils/expenses/installments/isEmptyInstallmentCycle.ts");
+const { installmentChargeAt } = await import("../utils/expenses/installments/installmentChargeAt.ts");
+const { installmentChargeDate } = await import("../utils/expenses/installments/installmentChargeDate.ts");
+const { installmentCard, installmentPayAccountId } = await import("../utils/expenses/installments/installmentPayAccountId.ts");
+const { linkInstallmentAmounts } = await import("../utils/expenses/installments/linkInstallmentAmounts.ts");
+const { installmentPreview } = await import("../utils/expenses/installments/installmentPreview.ts");
+const { payoffCreditImpact } = await import("../utils/expenses/installments/payoffCreditImpact.ts");
+const { billedCycleState } = await import("../utils/expenses/installments/billedCycleState.ts");
+const { BillPaymentError } = await import("../utils/expenses/BillPaymentError.ts");
+const { monthMaps } = await import("../utils/expenses/monthMaps.ts");
+const { getExpenseReminders, getUnpaidBillReminders } = await import("../utils/notifications.ts");
+const { planReminders } = await import("../utils/reminders.ts");
+const { sortBy, sumBy } = await import("../utils/collections.ts");
+const { hasCycleIn } = await import("../utils/dateHelpers.ts");
+const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { OverdraftError } = await import("../utils/accounts/OverdraftError.ts");
+const { withReversals } = await import("../utils/reversals/withReversals.ts");
+const { CASH_ACCOUNT_ID } = await import("../constants/accounts.ts");
+const { emptyTxnFields } = await import("../db/accountTransactions.ts");
+const { newExpense, planFieldsForUpdate } = await import("../db/expenses.ts");
 const { at, acct, txn, ovr, world } = await import("./card-world.mjs");
 
 let passed = 0;
@@ -163,6 +212,245 @@ check("A37 invalid (100, 0)", installmentAmounts(100, 0), []);
 check("A37 invalid (100, 2.5)", installmentAmounts(100, 2.5), []);
 check("A37 invalid (NaN, 3)", installmentAmounts(NaN, 3), []);
 
+// ---------- Part 1b (A73): split, validate, revision ----------
+// A frozen month (paid, or holding a live payment) keeps its stored amount; the months still to bill share what the
+// frozen ones left of the total, the first of them absorbing the centavos (A15–A19, D1, D3, R5, R6).
+{
+  // The plan's cycle `index` as a calendar month, for a plan starting Jan 2027.
+  const ym = (index) => [2027 + Math.floor(index / 12), index % 12];
+  // Months marked paid at the given stored amounts, keyed by cycle index.
+  const paidLedger = (id, storedByIndex, extra = {}) => {
+    const monthStatuses = {};
+    const monthAmounts = {};
+    for (const [index, amount] of Object.entries(storedByIndex)) {
+      const key = k(id, ...ym(Number(index)));
+      monthStatuses[key] = "paid";
+      monthAmounts[key] = amount;
+    }
+    return { ...emptyLedger, monthStatuses, monthAmounts, ...extra };
+  };
+  const planOf = (id, total, months) => ({
+    ...P,
+    id,
+    installmentTotal: total,
+    installmentMonths: months,
+    ...installmentEndMonth(2027, 0, months),
+  });
+  const amountsOf = (cycles) => cycles.map(({ amount }) => amount);
+  const frozenOf = (cycles) => cycles.filter(({ isFrozen }) => isFrozen);
+  const unfrozenOf = (cycles) => cycles.filter(({ isFrozen }) => !isFrozen);
+
+  // ₱50,000 / 12 with the first four months paid at the baseline split: Σ frozen 16,666.72.
+  const fourPaid = paidLedger("p", { 0: SPLIT[0], 1: SPLIT[1], 2: SPLIT[2], 3: SPLIT[3] });
+  {
+    const split = installmentSplit(P, fourPaid);
+    check("p2-split 50000/12, 4 paid: frozen flags", split.map(({ isFrozen }) => isFrozen), [...Array(4).fill(true), ...Array(8).fill(false)]);
+    check("p2-split 50000/12, 4 paid: frozen keep their stored amounts", amountsOf(frozenOf(split)), SPLIT.slice(0, 4));
+    check("p2-split 50000/12, 4 paid: Σ frozen 16666.72 (centavos)", centsOf(amountsOf(frozenOf(split))), toCents(16666.72));
+    check("p2-split 50000/12, 4 paid: 8 × 4166.66 unbilled", amountsOf(unfrozenOf(split)), Array(8).fill(4166.66));
+    check("p2-split 50000/12, 4 paid: Σ unbilled === total − charged (centavos)", centsOf(amountsOf(unfrozenOf(split))), toCents(50000) - toCents(16666.72));
+    check("p2-split 50000/12, 4 paid: Σ every cycle === total (centavos)", centsOf(amountsOf(split)), toCents(50000));
+  }
+  {
+    const split = installmentSplit({ ...P, installmentTotal: 48000 }, fourPaid);
+    check("p2-split edited to 48000: frozen months never rewritten", amountsOf(frozenOf(split)), SPLIT.slice(0, 4));
+    check("p2-split edited to 48000: 8 × 3916.66 unbilled", amountsOf(unfrozenOf(split)), Array(8).fill(3916.66));
+    check("p2-split edited to 48000: Σ every cycle === 48000 (centavos)", centsOf(amountsOf(split)), toCents(48000));
+  }
+  check("p2-split 10000/3, none frozen", amountsOf(installmentSplit(planOf("t", 10000, 3), emptyLedger)), [3333.34, 3333.33, 3333.33]);
+  // 6,666.67 left over 3 unbilled months: the first UNFROZEN month absorbs the centavo, even ahead of a frozen one.
+  check(
+    "p2-split 10000/4, month 1 paid 3333.33: first unbilled absorbs the centavo",
+    amountsOf(installmentSplit(planOf("q", 10000, 4), paidLedger("q", { 1: 3333.33 }))),
+    [2222.23, 3333.33, 2222.22, 2222.22]
+  );
+  check(
+    "p2-split 10000/4, month 0 paid 3333.33: first unbilled absorbs the centavo",
+    amountsOf(installmentSplit(planOf("q", 10000, 4), paidLedger("q", { 0: 3333.33 }))),
+    [3333.33, 2222.23, 2222.22, 2222.22]
+  );
+
+  // Σ frozen + Σ unbilled === max(total, Σ frozen), and the installmentProgress view (billed + remaining) agrees.
+  // Frozen months are stored at the baseline share, or at 1.5× it (an overpaid prefix that can pass the total).
+  {
+    const broken = [];
+    const brokenProgress = [];
+    const brokenShape = [];
+    for (const total of [12000, 50000, 100.07, 9999.99]) {
+      for (const months of [2, 3, 7, 12, 60]) {
+        const plan = planOf("w", total, months);
+        const baseline = installmentAmounts(total, months);
+        for (const paidCount of [0, 1, months - 1]) {
+          for (const [shape, factor] of [["baseline", 1], ["1.5×", 1.5]]) {
+            const stored = Object.fromEntries(baseline.slice(0, paidCount).map((amount, i) => [i, round(amount * factor, 2)]));
+            const ledger = paidLedger("w", stored);
+            const split = installmentSplit(plan, ledger);
+            const frozenCents = centsOf(amountsOf(frozenOf(split)));
+            const unbilled = amountsOf(unfrozenOf(split));
+            const label = `${total}/${months} paid ${paidCount} ${shape}`;
+            if (split.length !== months || frozenCents + centsOf(unbilled) !== Math.max(toCents(total), frozenCents)) {
+              broken.push(label);
+            }
+            const [first, ...rest] = unbilled;
+            if (unbilled.length > 0 && (rest.some((amount) => amount !== rest[0] || amount > first) || toCents(first) - toCents(rest[0] ?? first) >= unbilled.length)) {
+              brokenShape.push(label);
+            }
+            const { billedAmount, remainingAmount } = installmentProgress(plan, ledger);
+            if (toCents(billedAmount) + toCents(remainingAmount) !== Math.max(toCents(total), frozenCents)) {
+              brokenProgress.push(label);
+            }
+          }
+        }
+      }
+    }
+    check("p2-split sweep: Σ frozen + Σ unbilled === max(total, Σ frozen) (120 worlds, centavos)", broken, []);
+    check("p2-split sweep: unbilled shares equal, first absorbs < count centavos", brokenShape, []);
+    check("p2-split sweep: progress billed + remaining === max(total, Σ frozen)", brokenProgress, []);
+  }
+
+  // A part-paid month (a live payment, status unpaid) is frozen at its stored amount; split and display agree.
+  {
+    const partRow = txn("p2-part", "C", "payment", 1000, at(2027, 0, 10, 12), { expenseId: "p", cycleYear: 2027, cycleMonth: 0 });
+    const partPaid = { ...emptyLedger, monthAmounts: { [k("p", 2027, 0)]: 4200 }, getPayments: paymentLookup([partRow]) };
+    const split = installmentSplit(P, partPaid);
+    check("p2-split part-paid Jan is frozen", [isFrozenMonth("p", 2027, 0, partPaid), split[0].isFrozen], [true, true]);
+    check("p2-split part-paid Jan: split and displayAmountOf agree on 4200", [split[0].amount, displayAmountOf(P, 2027, 0, partPaid)], [4200, 4200]);
+    check("p2-split part-paid Jan: the 11 others share 45800", amountsOf(split.slice(1)), [4163.7, ...Array(10).fill(4163.63)]);
+    check("p2-split a stored amount alone (no payment, unpaid) is not frozen", isFrozenMonth("p", 2027, 0, { ...emptyLedger, monthAmounts: { [k("p", 2027, 0)]: 4200 } }), false);
+  }
+
+  // installmentMonthAmount reads the ledger: a frozen month's stored amount, the recalculated share otherwise.
+  {
+    const janAt4100 = paidLedger("p", { 0: 4100 });
+    check("p2-split monthAmount frozen Jan → stored 4100", installmentMonthAmount(P, 2027, 0, janAt4100), 4100);
+    check("p2-split monthAmount Feb → first of 45900 / 11", installmentMonthAmount(P, 2027, 1, janAt4100), 4172.8);
+    check("p2-split monthAmount Dec → 45900 / 11 share", installmentMonthAmount(P, 2027, 11, janAt4100), 4172.72);
+    check("p2-split monthAmount outside the plan → null", installmentMonthAmount(P, 2028, 0, janAt4100), null);
+  }
+
+  // validateInstallmentEdit (A15, R5): the ₱0.01-a-month floor, the 0-left equality, the months bounds.
+  {
+    const edit = (total, months, plan = P, ledger = fourPaid) => validateInstallmentEdit(plan, ledger, { total, months });
+    const errors = ({ totalError, monthsError }) => [totalError ?? null, monthsError ?? null];
+    const { totalError, monthsError, ...counts } = edit(50000, 12);
+    check("p2-validate 50000/12, 4 paid: counts", counts, {
+      alreadyCharged: 16666.72,
+      frozenCount: 4,
+      lastChargedIndex: 3,
+      remainingCount: 8,
+      remainingTotal: 33333.28,
+    });
+    check("p2-validate 50000/12, 4 paid: no errors", [totalError ?? null, monthsError ?? null], [null, null]);
+    check("p2-validate edited to 48000 accepts", errors(edit(48000, 12)), [null, null]);
+    check("p2-validate total = charged + 0.01 × 8 accepts (the bound)", errors(edit(16666.8, 12)), [null, null]);
+    check("p2-validate one cent under the bound rejects", errors(edit(16666.79, 12)), ["At least ₱16,666.80: ₱0.01 a month", null]);
+    check("p2-validate total = charged with months left rejects", errors(edit(16666.72, 12)), ["At least ₱16,666.80: ₱0.01 a month", null]);
+    check("p2-validate total below charged rejects", errors(edit(10000, 12)), ["At least ₱16,666.80: ₱0.01 a month", null]);
+    check("p2-validate new plan on the bound (12 × 0.01) accepts", errors(edit(0.12, 12, null, emptyLedger)), [null, null]);
+    check("p2-validate new plan one cent under rejects", errors(edit(0.11, 12, null, emptyLedger)), ["At least ₱0.12: ₱0.01 a month", null]);
+    check("p2-validate new plan counts", (({ alreadyCharged, frozenCount, lastChargedIndex, remainingCount }) => [alreadyCharged, frozenCount, lastChargedIndex, remainingCount])(edit(50000, 12, null, emptyLedger)), [0, 0, -1, 12]);
+    check("p2-validate 0 left, total = charged accepts", errors(edit(16666.72, 4)), [null, null]);
+    check("p2-validate 0 left, one cent over rejects", errors(edit(16666.73, 4)), ["Must equal ₱16,666.72 already billed", null]);
+    check("p2-validate 0 left, one cent under rejects", errors(edit(16666.71, 4)), ["Must equal ₱16,666.72 already billed", null]);
+    check("p2-validate months = lastChargedIndex + 1 accepts", edit(16666.72, 4).monthsError ?? null, null);
+    check("p2-validate months < lastChargedIndex + 1 rejects", errors(edit(50000, 3)), [null, "At least 4 months: 4 are already billed"]);
+    check("p2-validate months 1 rejects", errors(edit(0.12, 1, null, emptyLedger)), [null, "Between 2 and 60 months"]);
+    check("p2-validate months 61 rejects", errors(edit(50000, 61, null, emptyLedger)), [null, "Between 2 and 60 months"]);
+    check("p2-validate months 60 accepts", errors(edit(50000, 60)), [null, null]);
+    check("p2-validate months 2 accepts (new plan)", errors(edit(0.02, 2, null, emptyLedger)), [null, null]);
+    // A gap: months 0 and 3 paid, 1 and 2 skipped. The skipped months still count as remaining.
+    const gap = paidLedger("p", { 0: SPLIT[0], 3: SPLIT[3] });
+    check("p2-validate gap: 4 months accepts, 2 remaining", [...errors(edit(50000, 4, P, gap)), edit(50000, 4, P, gap).remainingCount], [null, null, 2]);
+    check("p2-validate gap: 3 months rejects", errors(edit(50000, 3, P, gap)), [null, "At least 4 months: 2 are already billed"]);
+  }
+
+  // installmentRevision (A19, R6): the five plan columns a save writes.
+  {
+    const revise = (existing, ledger, total, months) => installmentRevision(existing, ledger, { total, months, startYear: 2027, startMonth: 0 });
+    check("p2-rev 50000/12, 4 paid: amount 4166.66, end unchanged", revise(P, fourPaid, 50000, 12), {
+      endYear: 2027,
+      endMonth: 11,
+      installmentMonths: 12,
+      installmentTotal: 50000,
+      amount: 4166.66,
+    });
+    check("p2-rev edited to 48000 → amount 3916.66", revise(P, fourPaid, 48000, 12), {
+      endYear: 2027,
+      endMonth: 11,
+      installmentMonths: 12,
+      installmentTotal: 48000,
+      amount: 3916.66,
+    });
+    // 33,333.33 over 8: shares 4166.71, 4166.66 × 7, so `amount` is the LAST share, not the centavo-absorbing first.
+    check("p2-rev 50000.05/12 → amount is the last share", revise(P, fourPaid, 50000.05, 12).amount, 4166.66);
+    // 33,333.28 over 14: 2381.06, then 2380.94 × 13.
+    check("p2-rev 50000/18 → end and months follow", revise(P, fourPaid, 50000, 18), {
+      endYear: 2028,
+      endMonth: 5,
+      installmentMonths: 18,
+      installmentTotal: 50000,
+      amount: 2380.94,
+    });
+    check("p2-rev new plan (null) 50000/12", revise(null, emptyLedger, 50000, 12), {
+      endYear: 2027,
+      endMonth: 11,
+      installmentMonths: 12,
+      installmentTotal: 50000,
+      amount: 4166.66,
+    });
+    // R6: every month frozen, so the remaining count is 0. The last frozen cycle's stored amount, never undefined.
+    const allPaid = paidLedger("p", Object.fromEntries([...SPLIT.slice(0, 11), 4000].map((amount, i) => [i, amount])));
+    const finished = revise(P, allPaid, 49833.34, 12);
+    check("p2-rev 0 remaining: last frozen amount, total = Σ frozen", finished, {
+      endYear: 2027,
+      endMonth: 11,
+      installmentMonths: 12,
+      installmentTotal: 49833.34,
+      amount: 4000,
+    });
+    check("p2-rev 0 remaining: amount is never undefined", finished.amount !== undefined, true);
+    check("p2-rev 4 of 4 frozen: months 4 → last frozen amount", revise(P, fourPaid, 16666.72, 4), {
+      endYear: 2027,
+      endMonth: 3,
+      installmentMonths: 4,
+      installmentTotal: 16666.72,
+      amount: 4166.66,
+    });
+    check("p2-rev all five keys present", Object.keys(revise(null, emptyLedger, 50000, 12)).sort(), ["amount", "endMonth", "endYear", "installmentMonths", "installmentTotal"]);
+  }
+
+  // installmentProgress.unbilledCount: unfrozen cycles with left > 0. The Total/Months lock reads `=== 0`; the
+  // context-side skip (no revision, plan keys ignored) is pinned by check-payoff's context-merge row.
+  {
+    const unbilled = (plan, ledger) => installmentProgress(plan, ledger).unbilledCount;
+    // Paid off early: end capped at Apr 2027 and Apr paid with the payoff (50000 − 12500.06 = 37499.94).
+    const paidOff = { ...P, endYear: 2027, endMonth: 3 };
+    const paidOffLedger = paidLedger("p", { 0: SPLIT[0], 1: SPLIT[1], 2: SPLIT[2], 3: 37499.94 });
+    // Ended after month 4: months = 4, total = Σ frozen, end at the scheduled end of those 4 months.
+    const ended = { ...P, installmentMonths: 4, installmentTotal: 16666.72, endYear: 2027, endMonth: 3 };
+    const finishedLedger = paidLedger("p", Object.fromEntries(SPLIT.map((amount, i) => [i, amount])));
+    check("p2-lock paid-off-early plan: isPaidOffEarly", isPaidOffEarly(paidOff, paidOffLedger.monthStatuses), true);
+    check("p2-lock paid-off-early plan: unbilledCount 0", unbilled(paidOff, paidOffLedger), 0);
+    check("p2-lock ended plan: not paid off early", isPaidOffEarly(ended, fourPaid.monthStatuses), false);
+    check("p2-lock ended plan: unbilledCount 0", unbilled(ended, fourPaid), 0);
+    check("p2-lock finished plan: not paid off early", isPaidOffEarly(P, finishedLedger.monthStatuses), false);
+    check("p2-lock finished plan: unbilledCount 0", unbilled(P, finishedLedger), 0);
+    const threePaid = paidLedger("p", { 0: SPLIT[0], 1: SPLIT[1], 2: SPLIT[2] });
+    check("p2-lock capped end not yet paid: not paid off early", isPaidOffEarly(paidOff, threePaid.monthStatuses), false);
+    check("p2-lock plain bill: not paid off early", isPaidOffEarly(GYM, {}), false);
+    check("p2-unbilled 4 of 12 paid → 8", unbilled(P, fourPaid), 8);
+    // A part-paid month still has a balance, so it counts.
+    const partRow = txn("p2-part-may", "C", "payment", 1000, at(2027, 4, 10, 12), { expenseId: "p", cycleYear: 2027, cycleMonth: 4 });
+    const partMay = { ...fourPaid, monthAmounts: { ...fourPaid.monthAmounts, [k("p", 2027, 4)]: 4166.66 }, getPayments: paymentLookup([partRow]) };
+    check("p2-unbilled 4 paid + May part-paid → 8", unbilled(P, partMay), 8);
+    // ₱1,000 / 4: Jan skipped, Feb paid the whole ₱1,000 → [0, 1000, 0, 0]; the ₱0 cycles are not unbilled.
+    const small = planOf("g", 1000, 4);
+    const gapZero = paidLedger("g", { 1: 1000 });
+    check("p2-unbilled ₱0 gap cycles: split [0, 1000, 0, 0]", amountsOf(installmentSplit(small, gapZero)), [0, 1000, 0, 0]);
+    check("p2-unbilled ₱0 gap cycles do not count", unbilled(small, gapZero), 0);
+  }
+}
+
 // ---------- Part 2 (A38): schedule helpers ----------
 check("A38 installmentEndMonth(2026, 10, 12)", installmentEndMonth(2026, 10, 12), { endYear: 2027, endMonth: 9 });
 check("A38 installmentEndMonth(2026, 11, 2)", installmentEndMonth(2026, 11, 2), { endYear: 2027, endMonth: 0 });
@@ -177,10 +465,11 @@ check("A38 endPlanMonth cap is Jan 2027", [capped.endYear, capped.endMonth], [20
 check("A38 cycleIndex Feb 2027 after the cap", installmentCycleIndex(capped, 2027, 1), null);
 check("A38 cycleIndex of a plain bill", installmentCycleIndex(GYM, 2027, 0), null);
 
-check("A38 monthAmount Jan 2027", installmentMonthAmount(P, 2027, 0), 4166.74);
-check("A38 monthAmount Feb 2027", installmentMonthAmount(P, 2027, 1), 4166.66);
-check("A38 monthAmount before start", installmentMonthAmount(P, 2026, 11), null);
-check("A38 monthAmount after end", installmentMonthAmount(P, 2028, 0), null);
+// installmentMonthAmount takes the month ledger since A15 (split-core); an empty ledger keeps the baseline split.
+check("A38 monthAmount Jan 2027", installmentMonthAmount(P, 2027, 0, emptyLedger), 4166.74);
+check("A38 monthAmount Feb 2027", installmentMonthAmount(P, 2027, 1, emptyLedger), 4166.66);
+check("A38 monthAmount before start", installmentMonthAmount(P, 2026, 11, emptyLedger), null);
+check("A38 monthAmount after end", installmentMonthAmount(P, 2028, 0, emptyLedger), null);
 
 const openEnd = { ...P, endYear: null, endMonth: null };
 const openCycles = installmentCycles(openEnd);
@@ -234,6 +523,15 @@ check("A38 isInstallment P / plain bill", [isInstallment(P), isInstallment(GYM)]
   check("A39 displayAmountOf Month 12", displayAmountOf(P, 2027, 11, emptyLedger), 4166.66);
   check("A39 displayAmountOf part-paid Month 1 frozen at its stored amount", displayAmountOf(P, 2027, 0, partPaid), 4166.66);
   check("A39 displayAmountOf paid month at its stored amount", displayAmountOf(P, 2027, 0, paid), 4100);
+  // A plain fixed bill part-paid (unpaid, one payment row) reads its stored amount; unpaid with no row reads the bill's.
+  const gymLedger = (rows) => ({
+    monthStatuses: { [k("gym", 2027, 1)]: "unpaid" },
+    monthAmounts: { [k("gym", 2027, 1)]: 1800 },
+    getPayments: paymentLookup(rows),
+  });
+  const gymPart = [txn("gym-part", "C", "payment", 500, at(2027, 1, 10, 12), { expenseId: "gym", cycleYear: 2027, cycleMonth: 1 })];
+  check("A39 displayAmountOf part-paid fixed bill at its stored amount", displayAmountOf(GYM, 2027, 1, gymLedger(gymPart)), 1800);
+  check("A39 displayAmountOf unpaid fixed bill with no payment follows the bill", displayAmountOf(GYM, 2027, 1, gymLedger([])), 1500);
   check("A39 displayAmountOf a stored amount without payment or paid status is ignored", displayAmountOf(P, 2027, 0, { ...emptyLedger, monthAmounts: { [k("p", 2027, 0)]: 4100 } }), 4166.74);
   check("A39 displayAmountOf variable bill reads its stored month", displayAmountOf(variable, 2027, 0, varLedger), 1234);
   check("A39 displayAmountOf variable bill with nothing stored", displayAmountOf(variable, 2027, 1, varLedger), null);
@@ -369,6 +667,8 @@ check("sim step 6 end applied", [expenseOf(s6, "p").endYear, expenseOf(s6, "p").
     billedAmount: 0,
     remainingAmount: 0,
     nextUnbilled: null,
+    // A plain bill has no cycles, so nothing is left to bill (unbilledCount added with the A15 split, P6).
+    unbilledCount: 0,
   });
 }
 
@@ -423,6 +723,58 @@ const snapshot = (shape, state, today) => {
   return { w, balance, hold, available: availableCreditFor(LIMIT, balance, hold) };
 };
 
+// Independent hold oracle (A76), written from the rule rather than the planners: the cycles inside the end that are
+// neither paid nor hold a live payment share what the frozen ones left of the total; a part-paid cycle holds what is
+// left of its stored amount; a paid cycle holds nothing; a bill that isn't a plan holds nothing.
+const expectedHold = (shape, state) => {
+  const plan = expenseOf(state, "p");
+  const months = plan?.installmentMonths;
+  if (!plan || plan.recurrence !== "monthly" || !Number.isInteger(months) || months < 2 || !(plan.installmentTotal > 0)) {
+    return 0;
+  }
+  const totalCents = toCents(plan.installmentTotal);
+  const shareCents = Math.floor(totalCents / months);
+  const baselineCents = (index) => (index === 0 ? totalCents - shareCents * (months - 1) : shareCents);
+  const live = inEffectTransactions([...shape.rows, ...state.rows]).filter((r) => r.kind === "payment" && r.expenseId === "p");
+  const endIndex = plan.endYear * 12 + plan.endMonth;
+  let frozenCents = 0;
+  let partLeftCents = 0;
+  let hasOpenCycle = false;
+  for (let index = 0; index < months; index++) {
+    const cycle = plan.startYear * 12 + plan.startMonth + index;
+    if (cycle > endIndex) {
+      break;
+    }
+    const [year, month] = [Math.floor(cycle / 12), cycle % 12];
+    const key = k("p", year, month);
+    const paidCents = centsOf(live.filter((r) => r.cycleYear === year && r.cycleMonth === month).map((r) => Math.abs(r.amount)));
+    const isPaid = state.monthStatuses[key] === "paid";
+    const hasPayments = live.some((r) => r.cycleYear === year && r.cycleMonth === month);
+    if (!isPaid && !hasPayments) {
+      hasOpenCycle = true;
+      continue;
+    }
+    const storedCents = state.monthAmounts[key] != null ? toCents(state.monthAmounts[key]) : baselineCents(index);
+    frozenCents += storedCents;
+    if (!isPaid) {
+      partLeftCents += Math.max(0, storedCents - paidCents);
+    }
+  }
+  return ((hasOpenCycle ? Math.max(0, totalCents - frozenCents) : 0) + partLeftCents) / 100;
+};
+// I1b / I1 read T as the scheduled total, so they hold only for a plan whose end is its scheduled last cycle (or a
+// deleted one); a capped plan or a bill that stopped being a plan is covered by the oracle (I6) alone.
+const hasScheduledEnd = (state) => {
+  const plan = expenseOf(state, "p");
+  if (!plan) {
+    return true;
+  }
+  if (!isInstallment(plan)) {
+    return false;
+  }
+  return plan.endYear * 12 + plan.endMonth === plan.startYear * 12 + plan.startMonth + plan.installmentMonths - 1;
+};
+
 // Lifecycle oracle (plain shape, limit 100000), first at today 2027-03-08, then every today.
 const ORACLE = [
   [0.0, 50000.0, 50000.0],
@@ -461,8 +813,17 @@ const assertInvariants = (label, shape, state, today) => {
   const sigma = planSum(state);
   const total = scheduledTotal(state);
   check(`I1a ${label} balance − base = Σplan`, round(balance - base.balance("C"), 2), sigma);
-  check(`I1b ${label} hold = T − Σplan`, hold, round(total - sigma, 2));
-  check(`I1 ${label} balance + hold = base + T`, toCents(balance) + toCents(hold), toCents(base.balance("C")) + toCents(total));
+  if (hasScheduledEnd(state)) {
+    check(`I1b ${label} hold = T − Σplan`, hold, round(total - sigma, 2));
+    check(`I1 ${label} balance + hold = base + T`, toCents(balance) + toCents(hold), toCents(base.balance("C")) + toCents(total));
+  }
+  const oracle = expectedHold(shape, state);
+  check(`I6 ${label} hold = oracle`, toCents(hold), toCents(oracle));
+  check(
+    `I6 ${label} balance + hold = base + Σplan + oracle`,
+    toCents(balance) + toCents(hold),
+    toCents(base.balance("C")) + toCents(sigma) + toCents(oracle)
+  );
   check(`I2 ${label} statements hold only billed months`, estimates(w), expectedEstimates(base, state));
   check(
     `I2 ${label} cardLedger = base ledger + plan rows`,
@@ -624,6 +985,1034 @@ check("edge card without a limit", availableCreditFor(null, 9e5, 9e5), null);
     suggestCard({ accounts: [gold, plat], getBalance: (id) => (id === "gold" ? 50000 : 0), today })?.account.id,
     "plat"
   );
+}
+
+// ---------- Part 7 harness: the context's plan writes, run as shipped over an in-memory store ----------
+// payOffInstallment, unpayMonth / revertPayment → reopenPlan, both undos, endInstallmentPlan, addExpense and
+// updateExpense are read from context/ExpenseContext.tsx (and prepareLedger / paymentRows from AccountContext.tsx),
+// stripped of their types and run against a store, so these rows fail when the context code changes. `writes` is where
+// rows land: here they only get ids; Part 6 passes the real db/expenseWrites.
+
+// One statement of a source file, from `head` to its closing `;` (a top-level function to its closing brace), scanned
+// past strings, template literals and comments.
+const statementAt = (source, head) => {
+  const start = source.indexOf(head);
+  if (start < 0) {
+    throw new Error(`Not found: ${head}`);
+  }
+  if (head.startsWith("function ")) {
+    return source.slice(start, source.indexOf("\n}\n", start) + 2);
+  }
+  const closers = [];
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (closers.at(-1) === "`") {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === "`") {
+        closers.pop();
+      } else if (ch === "$" && source[i + 1] === "{") {
+        closers.push("}");
+        i++;
+      }
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i = source.indexOf("\n", i);
+    } else if (ch === "/" && source[i + 1] === "*") {
+      i = source.indexOf("*/", i) + 1;
+    } else if (ch === '"' || ch === "'") {
+      for (i++; source[i] !== ch; i++) {
+        if (source[i] === "\\") {
+          i++;
+        }
+      }
+    } else if (ch === "`") {
+      closers.push("`");
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      closers.push({ "(": ")", "[": "]", "{": "}" }[ch]);
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      closers.pop();
+    } else if (ch === ";" && closers.length === 0) {
+      return source.slice(start, i + 1);
+    }
+  }
+  throw new Error(`Unterminated: ${head}`);
+};
+// The statements, types stripped, evaluated inside `with (scope)`: every free name (state, dispatch, accounts, the
+// imports) resolves on the scope object at call time, so getters there give the blocks a live store.
+const compileBlocks = (source, heads) => {
+  const names = heads.map((head) => head.match(/^(?:const|function) (\w+)/)[1]);
+  const code = heads.map((head) => stripTypeScriptTypes(statementAt(source, head))).join("\n");
+  return new Function("scope", `with (scope) {\n${code}\nreturn { ${names.join(", ")} };\n}`);
+};
+const scopeOf = (values) => Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(values));
+const expenseSource = readFileSync(new URL("context/ExpenseContext.tsx", root), "utf8");
+const accountBlocks = compileBlocks(readFileSync(new URL("context/AccountContext.tsx", root), "utf8"), [
+  "function reducer(",
+  "function isPaymentFor(",
+  "const overdraftError =",
+  "const paymentRows =",
+  "const prepareLedger =",
+  "const applyLedger =",
+]);
+const expenseBlocks = compileBlocks(expenseSource, [
+  "function reducer(",
+  "const PLAN_CHANGED =",
+  "function canonicalPlanColumns(",
+  "function planColumnsOf(",
+  "function isSamePlan(",
+  "function paymentNote(",
+  "function paymentInputOf(",
+  "const oneOffPayment =",
+  "const revisedFields =",
+  "const addExpense =",
+  "const isPlanLocked =",
+  "const updateExpense =",
+  "const commitPlan =",
+  "const commitMonth =",
+  "const undoPlanWrite =",
+  "const monthStateOf =",
+  "const planCard =",
+  "const recurringExpense =",
+  "const paymentMonth =",
+  "const isPayoffMonth =",
+  "const reopenPlan =",
+  "const revertPayment =",
+  "const unpayMonth =",
+  "const payOffInstallment =",
+  "const endInstallmentPlan =",
+]);
+
+// writeLedgerChange's return value: the payment rows, then the reversal rows, each with a new id.
+let storeRowSeq = 0;
+const insertedOf = async (change = {}) =>
+  [...(change.payments?.rows ?? []), ...(change.reversals ?? [])].map((r) => ({ ...r, id: `row-${++storeRowSeq}` }));
+const memoryWrites = {
+  setPlanState: (plan, month, change) => insertedOf(change),
+  setMonthState: (month, change) => insertedOf(change),
+  insertExpense: (expense, { ledger } = {}) => insertedOf(ledger),
+  editExpense: (id, fields, { ledger } = {}) => insertedOf(ledger),
+};
+
+// A store holding `state` (the Part 4 shape) plus `baseRows`, with the clock at `now` (`store.now` moves it).
+const contextOf = ({ state, baseRows = [], accounts = ACCOUNTS, now, writes = memoryWrites }) => {
+  const store = {
+    now,
+    expense: {
+      expenses: state.expenses,
+      monthStatuses: state.monthStatuses,
+      monthAmounts: state.monthAmounts,
+      monthPaidAts: state.monthPaidAts,
+      loading: false,
+      userName: null,
+    },
+    account: { accounts, ledger: [...baseRows, ...state.rows], billOverrides: [], isLoading: false },
+  };
+  const Clock = class extends Date {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(store.now.getTime());
+      } else {
+        super(...args);
+      }
+    }
+  };
+  const live = () => inEffectTransactions(store.account.ledger);
+  const account = accountBlocks(
+    scopeOf({
+      useMemoizedFn: (fn) => fn,
+      get state() {
+        return store.account;
+      },
+      get transactions() {
+        return live();
+      },
+      dispatch: (action) => {
+        store.account = account.reducer(store.account, action);
+      },
+      getAccountById: async () => undefined,
+      findOverdraft,
+      OverdraftError,
+      emptyTxnFields,
+      round,
+      buildReversal,
+      withReversals,
+      Date: Clock,
+    })
+  );
+  const accountsApi = {
+    get accounts() {
+      return store.account.accounts;
+    },
+    get activeAccounts() {
+      return store.account.accounts.filter((a) => !a.archivedAt);
+    },
+    get transactions() {
+      return live();
+    },
+    getPayments: (expenseId, cycleYear, cycleMonth) => paymentLookup(live())(expenseId, cycleYear, cycleMonth),
+    getCardBills: (year, month) => world({ accounts: store.account.accounts, rows: live(), now: store.now }).getCardBills(year, month),
+    prepareLedger: account.prepareLedger,
+    applyLedger: account.applyLedger,
+  };
+  const ledger = () => ({
+    monthStatuses: store.expense.monthStatuses,
+    monthAmounts: store.expense.monthAmounts,
+    monthPaidAts: store.expense.monthPaidAts,
+    getPayments: accountsApi.getPayments,
+  });
+  // The ordinary (non-reopen) unpay / revert path, recorded instead of run: the routing rows only need which way it went.
+  const ordinary = [];
+  const dispatch = (action) => {
+    store.expense = expense.reducer(store.expense, action);
+  };
+  const expense = expenseBlocks(
+    scopeOf({
+      useMemoizedFn: (fn) => fn,
+      get state() {
+        return store.expense;
+      },
+      get installmentLedger() {
+        return ledger();
+      },
+      dispatch,
+      accounts: accountsApi,
+      ...writes,
+      reverseMonthPayments: async ({ year, month }) => {
+        ordinary.push({ year, month });
+        return async () => {};
+      },
+      BillPaymentError,
+      planFieldsForUpdate,
+      installmentRevision,
+      isInstallment,
+      isPaidOffEarly,
+      installmentProgress,
+      newExpense,
+      planReopen,
+      planPayoff,
+      payoffDateBounds,
+      endPlanColumns,
+      canEndInstallmentPlan,
+      installmentCard,
+      monthKey,
+      sortBy,
+      sumBy,
+      round,
+      dayjs,
+      Date: Clock,
+    })
+  );
+  const baseIds = new Set(baseRows.map((r) => r.id));
+  return {
+    ...expense,
+    store,
+    ordinary,
+    accounts: accountsApi,
+    dispatch,
+    ledger,
+    expenseOf: (id) => store.expense.expenses.find((e) => e.id === id),
+    sim: () => ({
+      expenses: store.expense.expenses,
+      monthStatuses: store.expense.monthStatuses,
+      monthAmounts: store.expense.monthAmounts,
+      monthPaidAts: store.expense.monthPaidAts,
+      rows: store.account.ledger.filter((r) => !baseIds.has(r.id)),
+    }),
+  };
+};
+
+// ---------- Part 7 fixtures: the plan after 4 paid months, paid off, reopened, undone and ended ----------
+const PLAN_CHANGED = "This plan changed. Check it and try again.";
+const WRITE_AT = noon(2027, 4, 20);
+const PAID_AT = at(2027, 4, 20, 9).toISOString();
+const END_OF_WRITE_DAY = new Date(2027, 4, 20, 23, 59, 59, 999).toISOString();
+const errorOf = (fn) => {
+  try {
+    fn();
+    return "returned";
+  } catch (error) {
+    return error instanceof BillPaymentError ? error.message : `not a BillPaymentError: ${error.message}`;
+  }
+};
+const rejectionOf = async (fn) => {
+  try {
+    await fn();
+    return "resolved";
+  } catch (error) {
+    return error instanceof BillPaymentError ? error.message : `not a BillPaymentError: ${error.message}`;
+  }
+};
+const columnsOf = (e) => [e.endYear, e.endMonth, e.installmentMonths, e.installmentTotal, e.amount];
+const monthOf = (state, year, month) => {
+  const key = k("p", year, month);
+  return [state.monthStatuses[key] ?? "unpaid", state.monthAmounts[key] ?? null, state.monthPaidAts[key] ?? null];
+};
+const liveIds = (state) => inEffectTransactions(state.rows).map((r) => r.id).sort();
+const planOfState = (state) => expenseOf(state, "p");
+const ledgerOfState = (state) => ledgerOf(state);
+
+const Q4 = [0, 1, 2, 3].reduce((state, month) => payMonth(state, "p", 2027, month, iso(2027, month, 25)), s0);
+const SKIPPED_FEB = payMonth(s1, "p", 2027, 2, iso(2027, 2, 25));
+const SKIPPED_MAR = payMonth(payMonth(s1, "p", 2027, 1, iso(2027, 1, 25)), "p", 2027, 3, iso(2027, 3, 25));
+const LATER_PART = payPart(payMonth(s1, "p", 2027, 1, iso(2027, 1, 25)), "p", 2027, 3, 1000, iso(2027, 3, 10));
+const PART_ONLY = payPart(s0, "p", 2027, 0, 1000, iso(2027, 0, 10));
+
+const paidOff = async (amount) => {
+  const h = contextOf({ state: Q4, now: WRITE_AT });
+  const undo = await h.payOffInstallment("p", { amount, paidAt: PAID_AT });
+  return { h, undo, state: h.sim() };
+};
+const PAYOFFS = [
+  ["exact", await paidOff(33333.28), 33333.28],
+  ["fee +500", await paidOff(33833.28), 33833.28],
+  ["rebate −500", await paidOff(32833.28), 32833.28],
+];
+const PO = PAYOFFS[0][1].state;
+const PAYOFF_ROW = planRows(PO).at(-1);
+
+const reopenRun = contextOf({ state: Q4, now: WRITE_AT });
+await reopenRun.payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT });
+const REOPEN_PAID_OFF = reopenRun.sim();
+reopenRun.store.now = at(2027, 4, 20, 13);
+const undoReopen = await reopenRun.unpayMonth("p", 2027, 4);
+const REOPENED = reopenRun.sim();
+await undoReopen();
+const REOPEN_UNDONE = reopenRun.sim();
+
+const payoffUndoRun = contextOf({ state: Q4, now: WRITE_AT });
+await (await payoffUndoRun.payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT }))();
+const PAYOFF_UNDONE = payoffUndoRun.sim();
+
+const endedFrom = async (state) => {
+  const h = contextOf({ state, now: WRITE_AT });
+  const returned = await h.endInstallmentPlan("p");
+  return { returned, state: h.sim() };
+};
+const END4 = await endedFrom(Q4);
+const END_SKIPPED = await endedFrom(SKIPPED_MAR);
+const END1 = await endedFrom(s1);
+
+// ---------- Part 7 (A74 group 1, R1, R4): early payoff ----------
+{
+  const target = (state) => payoffTargetCycle(installmentSchedule(planOfState(state), ledgerOf(state)), ledgerOf(state), "p");
+  const view = (t) => {
+    if (t === null) {
+      return null;
+    }
+    return [t.kind, t.cycle.year, t.cycle.month, t.kind === "ready" ? t.left : t.reason];
+  };
+  check("p2-pay target after 4 of 12 paid → ready on May, left 33333.28", view(target(Q4)), ["ready", 2027, 4, 33333.28]);
+  check("p2-pay target with none paid → ready on Jan, left 50000", view(target(s0)), ["ready", 2027, 0, 50000]);
+  check("p2-pay target with Feb part-paid → blocked partPaid on Feb", view(target(s2)), ["blocked", 2027, 1, "partPaid"]);
+  check("p2-pay target with Feb skipped before a paid Mar → blocked skipped on Feb", view(target(SKIPPED_FEB)), ["blocked", 2027, 1, "skipped"]);
+  check("p2-pay target with Feb skipped before a part-paid Apr → blocked skipped on Mar", view(target(LATER_PART)), ["blocked", 2027, 2, "skipped"]);
+  check("p2-pay target with every month paid → null", target(s5), null);
+  check("p2-pay target of a paid-off plan → null", target(PO), null);
+  for (const [name, state] of [
+    ["4 paid", Q4],
+    ["none paid", s0],
+    ["1 paid", s1],
+  ]) {
+    check(
+      `p2-pay ${name}: target.left === progress.remainingAmount (the default Amount)`,
+      target(state).left,
+      installmentProgress(planOfState(state), ledgerOf(state)).remainingAmount
+    );
+  }
+  check(
+    "p2-pay pin: the payoff sheet's Amount defaults to target.left",
+    /reset\(\{\s*amount:\s*target\?\.kind === "ready" \? target\.left\.toFixed\(2\)/.test(
+      readFileSync(new URL("components/expenses/PayOffInstallmentSheet.tsx", root), "utf8")
+    ),
+    true
+  );
+
+  // planPayoff's write and guards.
+  const bounds = { min: new Date(2027, 3, 25), max: new Date(END_OF_WRITE_DAY) };
+  const payoff =
+    (state, extra = {}) =>
+    () =>
+      planPayoff({ expense: planOfState(state), ledger: ledgerOf(state), activeAccounts: ACCOUNTS, amount: 33333.28, paidAt: PAID_AT, bounds, ...extra });
+  check("p2-pay planPayoff write: end capped at the payoff cycle, months kept, one +amount card input", payoff(Q4)(), {
+    expenseId: "p",
+    columns: { endYear: 2027, endMonth: 4, installmentMonths: 12, installmentTotal: 50000, amount: 4166.66 },
+    month: { expenseId: "p", year: 2027, month: 4, status: "paid", amount: 33333.28, paidAt: PAID_AT },
+    ledger: {
+      payments: {
+        expenseId: "p",
+        cycleYear: 2027,
+        cycleMonth: 4,
+        inputs: [{ accountId: "C", amount: 33333.28, note: "Early payoff", createdAt: PAID_AT }],
+      },
+    },
+  });
+  check("p2-pay planPayoff rounds the amount to centavos", payoff(Q4, { amount: 33333.284 })().month.amount, 33333.28);
+  check("p2-pay guard amount 0", errorOf(payoff(Q4, { amount: 0 })), "Payment must be at least 0.01");
+  check("p2-pay guard amount −5", errorOf(payoff(Q4, { amount: -5 })), "Payment must be at least 0.01");
+  check("p2-pay guard archived card (not among the active accounts)", errorOf(payoff(Q4, { activeAccounts: [BPI] })), "This plan has no active card to charge.");
+  check(
+    "p2-pay guard plan on a debit account",
+    errorOf(() =>
+      planPayoff({ expense: { ...planOfState(Q4), accountId: "bpi" }, ledger: ledgerOf(Q4), activeAccounts: ACCOUNTS, amount: 1, paidAt: PAID_AT, bounds })
+    ),
+    "This plan has no active card to charge."
+  );
+  check("p2-pay guard nothing left (null target)", errorOf(payoff(s5)), PLAN_CHANGED);
+  check("p2-pay guard blocked partPaid", errorOf(payoff(s2)), "Finish February 2027's part payment first");
+  check("p2-pay guard blocked skipped", errorOf(payoff(SKIPPED_FEB)), "Mark February 2027 paid first");
+
+  // R1: the date bounds and the date guard.
+  const C_NO_DAYS = { ...C, statementDay: null, dueDay: null };
+  const MAY_PAID = [txn("pay-may", "C", "transfer", -16666.72, noon(2027, 4, 10))];
+  const boundsOf = (state, card, extraRows = []) => {
+    const w = world({ accounts: [BPI, card], rows: inEffectTransactions([...state.rows, ...extraRows]), now: WRITE_AT });
+    return payoffDateBounds({ expense: planOfState(state), ledger: ledgerOf(state), card, getCardBills: w.getCardBills, today: WRITE_AT });
+  };
+  const isoOf = ({ min, max }) => [min?.toISOString() ?? null, max.toISOString()];
+  const APR_25 = new Date(2027, 3, 25).toISOString();
+  const MAY_6 = new Date(2027, 4, 6).toISOString();
+  check("p2-pay bounds: min = the newest frozen paidAt day, max = end of today", isoOf(boundsOf(Q4, C)), [APR_25, END_OF_WRITE_DAY]);
+  check("p2-pay bounds: the day after a paid statement's cut-off is later, so it wins", isoOf(boundsOf(Q4, C, MAY_PAID)), [MAY_6, END_OF_WRITE_DAY]);
+  check("p2-pay bounds: a card without a statement day uses the frozen paidAt only", isoOf(boundsOf(Q4, C_NO_DAYS, MAY_PAID)), [APR_25, END_OF_WRITE_DAY]);
+  check("p2-pay bounds: no frozen month and no statement day → min null", isoOf(boundsOf(s0, C_NO_DAYS)), [null, END_OF_WRITE_DAY]);
+  const paidBounds = boundsOf(Q4, C, MAY_PAID);
+  const dated = (paidAt, b = paidBounds, state = Q4) => errorOf(payoff(state, { paidAt, bounds: b }));
+  check("p2-pay date guard rejects a future date", dated(noon(2027, 4, 21).toISOString()), "Pick a date from May 6, 2027 to today");
+  check("p2-pay date guard rejects a date inside the paid statement", dated(noon(2027, 4, 5).toISOString()), "Pick a date from May 6, 2027 to today");
+  check("p2-pay date guard rejects a date before the last frozen paidAt", dated(noon(2027, 3, 24).toISOString(), boundsOf(Q4, C)), "Pick a date from Apr 25, 2027 to today");
+  check("p2-pay date guard accepts paidAt === min", dated(MAY_6), "returned");
+  check("p2-pay date guard accepts paidAt === max", dated(END_OF_WRITE_DAY), "returned");
+  check(
+    "p2-pay date guard with no lower bound: a future date rejects, any past date passes",
+    [dated(noon(2027, 4, 21).toISOString(), boundsOf(s0, C_NO_DAYS), s0), dated(noon(2026, 0, 1).toISOString(), boundsOf(s0, C_NO_DAYS), s0)],
+    ["Pick a date up to today", "returned"]
+  );
+
+  // Through the context: exact, fee and rebate amounts.
+  const today = noon(2027, 5, 8);
+  const before = snapshot(SHAPES.plain, Q4, today);
+  for (const [name, { state }, amount] of PAYOFFS) {
+    const plan = planOfState(state);
+    const s = snapshot(SHAPES.plain, state, today);
+    const row = planRows(state).at(-1);
+    check(`p2-pay ${name}: columns [endYear, endMonth, months, total, amount]`, columnsOf(plan), [2027, 4, 12, 50000, 4166.66]);
+    check(`p2-pay ${name}: May [status, amount, paidAt]`, monthOf(state, 2027, 4), ["paid", amount, PAID_AT]);
+    check(`p2-pay ${name}: no cycle after the end`, [hasCycleIn(plan, 2027, 5), hasCycleIn(plan, 2027, 11), installmentCycles(plan).length], [false, false, 5]);
+    check(`p2-pay ${name}: reads as paid off early`, isPaidOffEarly(plan, state.monthStatuses), true);
+    check(
+      `p2-pay ${name}: the payoff row is +amount on the card, tagged May`,
+      [row.accountId, row.kind, row.amount, row.cycleYear, row.cycleMonth, row.note, row.createdAt],
+      ["C", "payment", amount, 2027, 4, "Early payoff", PAID_AT]
+    );
+    check(`p2-pay ${name}: hold → 0`, s.hold, 0);
+    check(`p2-pay ${name}: balance rises by exactly the amount (centavos)`, toCents(s.balance) - toCents(before.balance), toCents(amount));
+    check(`p2-pay ${name}: [balance, hold, available]`, [s.balance, s.hold, s.available], [round(16666.72 + amount, 2), 0, round(LIMIT - 16666.72 - amount, 2)]);
+    check(`p2-pay ${name}: the May statement keeps Jan–Apr only`, s.w.bill("C", 2027, 4).estimate, 16666.72);
+    check(`p2-pay ${name}: the Jun statement (cut-off Jun 5) carries the payoff`, s.w.bill("C", 2027, 5).estimate, round(16666.72 + amount, 2));
+    check(`p2-pay ${name}: isPayoffCharge is true for the payoff row only`, planRows(state).map((r) => isPayoffCharge(r, plan, state.monthStatuses)), [false, false, false, false, true]);
+  }
+  const plan = planOfState(PO);
+  const aprRow = planRows(PO)[3];
+  check("p2-pay isPayoffCharge ignores the note: an Apr row noted Early payoff is not the charge", isPayoffCharge({ ...aprRow, note: "Early payoff" }, plan, PO.monthStatuses), false);
+  check("p2-pay isPayoffCharge ignores the note: the payoff row with no note still is", isPayoffCharge({ ...PAYOFF_ROW, note: null }, plan, PO.monthStatuses), true);
+  check("p2-pay isPayoffCharge false for a transfer tagged May", isPayoffCharge({ ...PAYOFF_ROW, kind: "transfer" }, plan, PO.monthStatuses), false);
+  check("p2-pay isPayoffCharge false for another bill's row", isPayoffCharge({ ...PAYOFF_ROW, expenseId: "gym" }, plan, PO.monthStatuses), false);
+  check("p2-pay isPayoffCharge false once May is unpaid", isPayoffCharge(PAYOFF_ROW, plan, { ...PO.monthStatuses, [k("p", 2027, 4)]: "unpaid" }), false);
+
+  // The context's own guards and the stale sheet.
+  const payoffInput = { amount: 33333.28, paidAt: PAID_AT };
+  check("p2-pay context: paying off the same plan twice is stale", await rejectionOf(() => PAYOFFS[0][1].h.payOffInstallment("p", payoffInput)), PLAN_CHANGED);
+  check("p2-pay context: an unknown plan", await rejectionOf(() => contextOf({ state: Q4, now: WRITE_AT }).payOffInstallment("x", payoffInput)), PLAN_CHANGED);
+  check(
+    "p2-pay context: the plan's card archived",
+    await rejectionOf(() => contextOf({ state: Q4, now: WRITE_AT, accounts: [BPI, { ...C, archivedAt: iso(2027, 4, 1) }] }).payOffInstallment("p", payoffInput)),
+    "This plan has no active card to charge."
+  );
+  check(
+    "p2-pay context: the bounds come from state and today (a future paidAt)",
+    await rejectionOf(() => contextOf({ state: Q4, now: WRITE_AT }).payOffInstallment("p", { amount: 33333.28, paidAt: noon(2027, 4, 21).toISOString() })),
+    "Pick a date from Apr 25, 2027 to today"
+  );
+  check(
+    "p2-pay context: a blocked plan is refused with the month named",
+    await rejectionOf(() => contextOf({ state: s2, now: WRITE_AT }).payOffInstallment("p", payoffInput)),
+    "Finish February 2027's part payment first"
+  );
+}
+
+// ---------- Part 7 (A74 group 3): reopen and undo ----------
+{
+  const plan = planOfState(REOPENED);
+  check("p2-reopen columns: the scheduled end is back", columnsOf(plan), [2027, 11, 12, 50000, 4166.66]);
+  check("p2-reopen end === installmentEndMonth(start, months)", { endYear: plan.endYear, endMonth: plan.endMonth }, installmentEndMonth(2027, 0, 12));
+  check("p2-reopen May back to unpaid / null / null", monthOf(REOPENED, 2027, 4), ["unpaid", null, null]);
+  check(
+    "p2-reopen reverses the payoff row",
+    REOPENED.rows.filter((r) => r.kind === "reversal").map((r) => [r.reversesId, r.amount, r.accountId, r.cycleYear, r.cycleMonth]),
+    [[planRows(REOPEN_PAID_OFF).at(-1).id, -33333.28, "C", 2027, 4]]
+  );
+  check("p2-reopen no live May payment left", ledgerOf(REOPENED).getPayments("p", 2027, 4), []);
+  check("p2-reopen no longer paid off early", isPaidOffEarly(plan, REOPENED.monthStatuses), false);
+  const s = snapshot(SHAPES.plain, REOPENED, noon(2027, 5, 8));
+  check("p2-reopen [balance, hold, available] as before the payoff", [s.balance, s.hold, s.available], [16666.72, 33333.28, 50000]);
+  const twoRows = {
+    ...PO,
+    rows: [...PO.rows, txn("extra-may", "C", "payment", 100, noon(2027, 4, 20), { expenseId: "p", cycleYear: 2027, cycleMonth: 4 })],
+  };
+  check(
+    "p2-reopen reverses EVERY live row of the payoff month",
+    [...planReopen({ expense: planOfState(twoRows), ledger: ledgerOf(twoRows) }).ledger.reverseIds].sort(),
+    [PAYOFF_ROW.id, "extra-may"].sort()
+  );
+  check("p2-reopen planReopen write", planReopen({ expense: planOfState(PO), ledger: ledgerOf(PO) }), {
+    expenseId: "p",
+    columns: { endYear: 2027, endMonth: 11, installmentMonths: 12, installmentTotal: 50000, amount: 4166.66 },
+    month: { expenseId: "p", year: 2027, month: 4, status: "unpaid", amount: null, paidAt: null },
+    ledger: { reverseIds: [PAYOFF_ROW.id] },
+  });
+  check("p2-reopen planReopen refuses a plan that isn't paid off early", errorOf(() => planReopen({ expense: planOfState(Q4), ledger: ledgerOf(Q4) })), PLAN_CHANGED);
+
+  // Undo of the reopen re-caps the plan and removes the reversals; undo of the payoff deletes the payoff row.
+  check("p2-reopen undo re-caps the columns", columnsOf(planOfState(REOPEN_UNDONE)), columnsOf(planOfState(PO)));
+  check("p2-reopen undo: May paid again with its amount and paidAt", monthOf(REOPEN_UNDONE, 2027, 4), monthOf(PO, 2027, 4));
+  check("p2-reopen undo removes the reversal rows", REOPEN_UNDONE.rows.map((r) => r.id), REOPEN_PAID_OFF.rows.map((r) => r.id));
+  check("p2-reopen undo: hold back to 0", holdOf(SHAPES.plain, REOPEN_UNDONE), 0);
+  check("p2-pay undo restores the columns", columnsOf(planOfState(PAYOFF_UNDONE)), columnsOf(P));
+  check("p2-pay undo restores May", monthOf(PAYOFF_UNDONE, 2027, 4), ["unpaid", null, null]);
+  check("p2-pay undo deletes the payoff row", [PAYOFF_UNDONE.rows.map((r) => r.id), liveIds(PAYOFF_UNDONE)], [Q4.rows.map((r) => r.id), liveIds(Q4)]);
+  check("p2-pay undo: hold back to 33333.28", holdOf(SHAPES.plain, PAYOFF_UNDONE), 33333.28);
+
+  // An undo after the plan changed again is refused.
+  const stale = contextOf({ state: PO, now: WRITE_AT });
+  const staleReopenUndo = await stale.unpayMonth("p", 2027, 4);
+  await stale.payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT });
+  check("p2-reopen undo after a new payoff is refused", await rejectionOf(staleReopenUndo), "This month changed since. Undo isn't available.");
+  const stalePayoff = contextOf({ state: Q4, now: WRITE_AT });
+  const stalePayoffUndo = await stalePayoff.payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT });
+  await stalePayoff.unpayMonth("p", 2027, 4);
+  check("p2-pay undo after a reopen is refused", await rejectionOf(stalePayoffUndo), "This month changed since. Undo isn't available.");
+  // Same live May rows (none), but the plan's columns changed since: only the columns check refuses this one.
+  const endedSince = contextOf({ state: PO, now: WRITE_AT });
+  const endedSinceUndo = await endedSince.unpayMonth("p", 2027, 4);
+  await endedSince.endInstallmentPlan("p");
+  check("p2-reopen undo after the plan was ended is refused", await rejectionOf(endedSinceUndo), "This month changed since. Undo isn't available.");
+  check("p2-reopen the refused undo leaves the ended plan as it is", columnsOf(endedSince.expenseOf("p")), [2027, 3, 4, 16666.72, 4166.66]);
+
+  // Routing: only the paid-off plan's end month reopens.
+  const route = contextOf({ state: PO, now: WRITE_AT });
+  check("p2-reopen route: isPayoffMonth only for the capped end month", [route.isPayoffMonth(planOfState(PO), 2027, 4), route.isPayoffMonth(planOfState(PO), 2027, 3)], [true, false]);
+  await route.unpayMonth("p", 2027, 3);
+  check("p2-reopen route: unpaying Apr of a paid-off plan is an ordinary unpay", [route.ordinary, columnsOf(route.expenseOf("p"))], [[{ year: 2027, month: 3 }], [2027, 4, 12, 50000, 4166.66]]);
+  await route.revertPayment(planRows(PO)[2].id);
+  check("p2-reopen route: reverting Mar's payment is ordinary", route.ordinary.at(-1), { year: 2027, month: 2 });
+  await route.revertPayment(PAYOFF_ROW.id);
+  check("p2-reopen route: reverting the payoff row reopens the plan", [route.ordinary.length, columnsOf(route.expenseOf("p"))], [2, [2027, 11, 12, 50000, 4166.66]]);
+  const normal = contextOf({ state: payMonth(Q4, "p", 2027, 4, iso(2027, 4, 25)), now: WRITE_AT });
+  await normal.unpayMonth("p", 2027, 4);
+  check("p2-reopen route: unpaying May of an uncapped plan is ordinary", [normal.ordinary, columnsOf(normal.expenseOf("p"))], [[{ year: 2027, month: 4 }], columnsOf(P)]);
+}
+
+// ---------- Part 7 (A74 group 4, R3): end plan ----------
+{
+  const plan = planOfState(END4.state);
+  check("p2-end after 4 of 12 paid: returns the end month", END4.returned, { endYear: 2027, endMonth: 3 });
+  check("p2-end after 4 paid: columns [end, months = 4, total = Σ frozen, amount = last frozen]", columnsOf(plan), [2027, 3, 4, 16666.72, 4166.66]);
+  check("p2-end endPlanColumns after 4 paid", endPlanColumns({ expense: planOfState(Q4), ledger: ledgerOf(Q4) }), {
+    endYear: 2027,
+    endMonth: 3,
+    installmentMonths: 4,
+    installmentTotal: 16666.72,
+    amount: 4166.66,
+  });
+  check(
+    "p2-end after 4 paid: not paid off early, no row added, months untouched",
+    [isPaidOffEarly(plan, END4.state.monthStatuses), END4.state.rows, END4.state.monthStatuses],
+    [false, Q4.rows, Q4.monthStatuses]
+  );
+  const s = snapshot(SHAPES.plain, END4.state, noon(2027, 5, 8));
+  check("p2-end after 4 paid [balance, hold, available]", [s.balance, s.hold, s.available], [16666.72, 0, 83333.28]);
+  check(
+    "p2-end is permanent: can't end again, nothing to pay off, no reopen",
+    [
+      canEndInstallmentPlan({ expense: plan, ledger: ledgerOf(END4.state) }),
+      payoffTargetCycle(installmentSchedule(plan, ledgerOf(END4.state)), ledgerOf(END4.state), "p"),
+      errorOf(() => planReopen({ expense: plan, ledger: ledgerOf(END4.state) })),
+    ],
+    [false, null, PLAN_CHANGED]
+  );
+  check("p2-end differs from a payoff: months rewritten (payoff keeps 12)", [plan.installmentMonths, planOfState(PO).installmentMonths], [4, 12]);
+
+  // R3 (low): a month skipped before the end keeps its current share, still due and held.
+  const skipped = planOfState(END_SKIPPED.state);
+  const skippedLedger = ledgerOf(END_SKIPPED.state);
+  check("p2-end with Mar skipped: the total keeps Mar's share", columnsOf(skipped), [2027, 3, 4, 16666.72, 4166.66]);
+  check(
+    "p2-end with Mar skipped: Mar still due and held",
+    [billProgressOf(skipped, 2027, 2, skippedLedger).left, holdOf(SHAPES.plain, END_SKIPPED.state)],
+    [4166.66, 4166.66]
+  );
+
+  // Ending at month 1 leaves a plain finished bill.
+  check("p2-end endPlanColumns at month 1 → months / total null", endPlanColumns({ expense: P, ledger: ledgerOf(s1) }), {
+    endYear: 2027,
+    endMonth: 0,
+    installmentMonths: null,
+    installmentTotal: null,
+    amount: 4166.74,
+  });
+  const one = planOfState(END1.state);
+  check("p2-end at month 1 → a plain finished bill (months / total null, end and amount kept)", columnsOf(one), [2027, 0, null, null, 4166.74]);
+  check(
+    "p2-end at month 1: not a plan, Jan its only cycle, nothing held",
+    [isInstallment(one), hasCycleIn(one, 2027, 0), hasCycleIn(one, 2027, 1), holdOf(SHAPES.plain, END1.state)],
+    [false, true, false, 0]
+  );
+
+  // Blocked, and the guard every caller shares.
+  const endError = (state) => errorOf(() => endPlanColumns({ expense: planOfState(state), ledger: ledgerOf(state) }));
+  check("p2-end blocked by a later part payment", endError(LATER_PART), "Revert the part payment on April 2027 first");
+  check("p2-end blocked with no paid month", endError(s0), PLAN_CHANGED);
+  check("p2-end blocked with a part payment only", endError(PART_ONLY), PLAN_CHANGED);
+  check("p2-end blocked on a paid-off-early plan", endError(PO), PLAN_CHANGED);
+  check("p2-end blocked on a finished plan", endError(s5), PLAN_CHANGED);
+  const canEnd = (state) => canEndInstallmentPlan({ expense: planOfState(state), ledger: ledgerOf(state) });
+  check("p2-end canEnd true: 1 paid / 2 paid / 4 paid / Mar skipped", [s1, s3, Q4, SKIPPED_MAR].map(canEnd), [true, true, true, true]);
+  check(
+    "p2-end canEnd false: paid off early / finished / part-paid only / later part payment / none paid",
+    [PO, s5, PART_ONLY, LATER_PART, s0].map(canEnd),
+    [false, false, false, false, false]
+  );
+  for (const [name, state] of [
+    ["a later part payment", LATER_PART],
+    ["a paid-off-early plan", PO],
+    ["a finished plan", s5],
+  ]) {
+    check(`p2-end context: endInstallmentPlan refuses ${name}`, await rejectionOf(() => contextOf({ state, now: WRITE_AT }).endInstallmentPlan("p")), "This plan can't be ended early.");
+  }
+
+  // The context merge (low): a plan with nothing left to bill keeps its columns whatever an edit sends.
+  const lockedOf = (state) => contextOf({ state, now: WRITE_AT }).isPlanLocked(planOfState(state));
+  check("p2-end context: isPlanLocked for paid off early / finished / ended / running", [PO, s5, END4.state, Q4].map(lockedOf), [true, true, true, false]);
+  const editedColumns = async (state) => {
+    const h = contextOf({ state, now: WRITE_AT });
+    const { id, createdAt, ...fields } = planOfState(state);
+    await h.updateExpense("p", { ...fields, installmentTotal: 60000, installmentMonths: 12 });
+    return columnsOf(h.expenseOf("p"));
+  };
+  check("p2-end context: editing a finished plan skips installmentRevision", await editedColumns(s5), columnsOf(P));
+  check("p2-end context: editing a paid-off plan keeps the capped columns", await editedColumns(PO), [2027, 4, 12, 50000, 4166.66]);
+  check("p2-end context: editing a running plan is revised", (await editedColumns(Q4))[3], 60000);
+  // The form's Installment-mode payload (end null) through the real updateExpense, 4 of 12 paid (Σ 16666.72):
+  // what's left is re-split over the unbilled months and the stored amount is the last share.
+  const revisedColumns = async (installmentTotal, installmentMonths) => {
+    const h = contextOf({ state: Q4, now: WRITE_AT });
+    const { id, createdAt, ...fields } = planOfState(Q4);
+    await h.updateExpense("p", { ...fields, installmentTotal, installmentMonths, endYear: null, endMonth: null });
+    return columnsOf(h.expenseOf("p"));
+  };
+  check("p2-end context: 4 paid, total → 60000: 43333.28 / 8 = 5416.66", await revisedColumns(60000, 12), [2027, 11, 12, 60000, 5416.66]);
+  check("p2-end context: 4 paid, total → 48000: 31333.28 / 8 = 3916.66", await revisedColumns(48000, 12), [2027, 11, 12, 48000, 3916.66]);
+  check(
+    "p2-end context: 4 paid, months → 18: 33333.28 over 14 (2381.06 then 2380.94), end Jun 2028",
+    await revisedColumns(50000, 18),
+    [2028, 5, 18, 50000, 2380.94]
+  );
+  check(
+    "p2-end pin: updateExpense skips the revision for a locked plan",
+    /isPlanLocked\(existing\)\s*\?\s*\{\s*\.\.\.input,\s*\.\.\.planColumnsOf\(existing\)\s*\}\s*:\s*revisedFields\(existing, input\)/.test(expenseSource),
+    true
+  );
+}
+
+// ---------- Part 7 (A74 group 5): charge date and account ----------
+{
+  check("p2-charge Jan 2027's cut-off is Jan 5", ymd(installmentChargeDate(C, 2027, 0)), "2027-01-05");
+  check("p2-charge no billing days → no cut-off", installmentChargeDate({ statementDay: null, dueDay: null }, 2027, 0), null);
+  const chargeAt = (now) => installmentChargeAt(C, 2027, 0, now);
+  const jan3 = noon(2027, 0, 3);
+  const jan5 = noon(2027, 0, 5);
+  const jan5End = new Date(2027, 0, 5, 23, 59, 59, 999);
+  const jan6 = new Date(2027, 0, 6);
+  const feb8 = noon(2027, 1, 8);
+  check("p2-charge before the cut-off → now", chargeAt(jan3), jan3.toISOString());
+  check("p2-charge on the cut-off day → now, never later", chargeAt(jan5), jan5.toISOString());
+  check("p2-charge at the cut-off's end of day → now", chargeAt(jan5End), jan5End.toISOString());
+  check("p2-charge after the cut-off → the cut-off's end of day", [chargeAt(jan6), chargeAt(feb8)], [jan5End.toISOString(), jan5End.toISOString()]);
+  check("p2-charge a card without billing days → now", installmentChargeAt({ statementDay: null, dueDay: null }, 2027, 0, feb8), feb8.toISOString());
+  check("p2-charge never later than now", [jan3, jan5, jan5End, jan6, feb8].every((now) => !dayjs(chargeAt(now)).isAfter(now)), true);
+  check(
+    "p2-charge pin: payMonth defaults a plan month's paidAt to installmentChargeAt",
+    /details\.paidAt \?\? \(card \? installmentChargeAt\(card, year, month, new Date\(\)\)/.test(expenseSource),
+    true
+  );
+
+  // D10, documented: between the cut-off and the mark, a typed statement counts the unmarked month twice.
+  const shape = { rows: [], overrides: [ovr("C", 2027, 0, 5000)] };
+  const today = noon(2027, 0, 8);
+  const before = snapshot(shape, s0, today);
+  check("p2-charge D10 Jan unmarked after its cut-off [balance, hold, available]", [before.balance, before.hold, before.available], [5000, 50000, 45000]);
+  const marked = snapshot(shape, payMonth(s0, "p", 2027, 0, chargeAt(today)), today);
+  check("p2-charge D10 marked with installmentChargeAt: the typed Jan statement absorbs it", [marked.balance, marked.hold, marked.available], [5000, 45833.26, 49166.74]);
+  check("p2-charge D10 the transient double count is exactly Jan's 4166.74", round(marked.available - before.available, 2), 4166.74);
+  const atNow = snapshot(shape, payMonth(s0, "p", 2027, 0, today.toISOString()), today);
+  check("p2-charge D10 marked at now instead: still counted twice", [atNow.balance, atNow.hold, atNow.available], [9166.74, 45833.26, 45000]);
+
+  // The pay account: a plan month charges its own active card.
+  check("p2-charge pay account: the plan's card wins over a requested account", installmentPayAccountId(P, "bpi", ACCOUNTS), "C");
+  check("p2-charge pay account: with no request, the plan's card", installmentPayAccountId(P, undefined, ACCOUNTS), "C");
+  check("p2-charge pay account: an archived plan card → the requested account", installmentPayAccountId(P, "bpi", [BPI]), "bpi");
+  check("p2-charge pay account: archived card, no request → Cash", installmentPayAccountId(P, undefined, [BPI]), CASH_ACCOUNT_ID);
+  check("p2-charge pay account: a plain bill pays from the requested account", installmentPayAccountId(GYM, "bpi", ACCOUNTS), "bpi");
+  check("p2-charge pay account: a plain bill with no request pays from its own account", installmentPayAccountId(GYM, undefined, ACCOUNTS), "C");
+  check(
+    "p2-charge pin: new and edited payments take installmentPayAccountId",
+    (expenseSource.match(/accountId: installmentPayAccountId\(expense, (?:details\.)?accountId, accounts\.activeAccounts\)/g) ?? []).length,
+    2
+  );
+}
+
+// ---------- Part 7 (A68–A70 group 6): ₱0 installment cycles in due bills, reminders, the widget; net worth ----------
+{
+  // Plan Z: ₱3,000 over Jan–Mar on the card, Jan paid at the full ₱3,000, so Feb and Mar have nothing left.
+  const Z = { ...P, id: "z", name: "Phone", amount: 1000, endYear: 2027, endMonth: 2, installmentMonths: 3, installmentTotal: 3000 };
+  const RUNNING = { ...Z, id: "r", name: "Tablet" };
+  const ZERO = { ...GYM, id: "zero", name: "Free tier", amount: 0, accountId: null };
+  const statuses = { [k("z", 2027, 0)]: "paid" };
+  const ledger = {
+    monthStatuses: statuses,
+    monthAmounts: { [k("z", 2027, 0)]: 3000 },
+    monthPaidAts: { [k("z", 2027, 0)]: iso(2027, 0, 25) },
+    getPayments: paymentLookup([txn("z-jan", "C", "payment", 3000, noon(2027, 0, 25), { expenseId: "z", cycleYear: 2027, cycleMonth: 0 })]),
+  };
+  const getMonthStatus = (id, y, m) => statuses[k(id, y, m)] ?? "unpaid";
+  const getBillProgress = (e, y, m) => billProgressOf(e, y, m, ledger);
+  check("p2-due Z's Feb and Mar have nothing left", [getBillProgress(Z, 2027, 1).left, getBillProgress(Z, 2027, 2).left], [0, 0]);
+  check("p2-due isEmptyInstallmentCycle: a plan cycle at ₱0 / ₱1000 / unknown", [isEmptyInstallmentCycle(Z, 0), isEmptyInstallmentCycle(Z, 1000), isEmptyInstallmentCycle(Z, null)], [true, false, false]);
+  check("p2-due isEmptyInstallmentCycle: a plain ₱0 bill isn't one", isEmptyInstallmentCycle(ZERO, 0), false);
+  const today = noon(2027, 1, 26);
+  // isOverdueOn reads the wall clock rather than `today`, so the call runs with the global clock set to `today`.
+  const RealDate = globalThis.Date;
+  globalThis.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(today.getTime());
+      } else {
+        super(...args);
+      }
+    }
+    static now() {
+      return today.getTime();
+    }
+  };
+  let due;
+  try {
+    due = computeDueBills({ expenses: [Z, RUNNING, ZERO], getMonthStatus, getBillProgress, getCardBills: () => [], today });
+  } finally {
+    globalThis.Date = RealDate;
+  }
+  const keys = (entries) => entries.map((entry) => entry.key).sort();
+  check("p2-due overdue omits Z's ₱0 Feb, keeps the plain ₱0 bill and the running plan", keys(due.overdue), [k("r", 2027, 0), k("r", 2027, 1), k("zero", 2027, 0), k("zero", 2027, 1)].sort());
+  check("p2-due upcoming omits Z's ₱0 Mar, keeps the plain ₱0 bill and the running plan", keys(due.upcoming), [k("r", 2027, 2), k("zero", 2027, 2)].sort());
+
+  const card = { ...C, name: "Card", reminderDaysBefore: 0 };
+  const cardOf = (id) => (id === "C" ? card : undefined);
+  const left = (e, y, m) => getBillProgress(e, y, m).left;
+  const reminders = getExpenseReminders([Z, RUNNING, ZERO], getMonthStatus, left, cardOf, today);
+  const cyclesOf = (id) => reminders.filter((r) => r.target?.expenseId === id).map((r) => [r.target.year, r.target.month]);
+  check("p2-due reminders skip Z's ₱0 cycles", cyclesOf("z"), []);
+  check("p2-due reminders keep the running plan's cycles", cyclesOf("r"), [
+    [2027, 1],
+    [2027, 2],
+  ]);
+  check("p2-due reminders keep the plain ₱0 bill (a year of them)", cyclesOf("zero").length, 12);
+  const cardBills = (y, m) => (y === 2027 && m === 2 ? [{ account: card, year: 2027, month: 2, isPaid: false, remaining: 3000, dueDate: new Date(2027, 2, 25) }] : []);
+  const fires = planReminders([...getExpenseReminders([Z], getMonthStatus, left, cardOf, today), ...getUnpaidBillReminders(cardBills, today)], "09:00", today, 60);
+  check(
+    "p2-due Z's ₱0 Mar and the card bill share Mar 25: one fire, the card bill's",
+    fires.filter((f) => ymd(f.fireAt) === "2027-03-25").map((f) => f.reminders.map((r) => r.title)),
+    [["Card bill"]]
+  );
+
+  const widget = readFileSync(new URL("utils/widget/refreshUpcomingBillsWidget.ts", root), "utf8");
+  check(
+    "p2-due pin: the widget lists computeDueBills over billProgressOf, so it inherits the filter",
+    /billProgressOf\(expense, year, month, monthLedger\)/.test(widget) && /computeDueBills\(\{[\s\S]*?getBillProgress,/.test(widget),
+    true
+  );
+  check("p2-due pin: useNetWorth never reads the hold", /getUnbilledHold/.test(readFileSync(new URL("utils/useNetWorth.ts", root), "utf8")), false);
+}
+
+// ---------- Part 7 (A51): the form's Total ↔ Monthly link ----------
+{
+  const link = (a) => linkInstallmentAmounts(a);
+  const MID = { alreadyCharged: 16666.72, frozenCount: 4 };
+  check("p2-link from total: 50000 / 12 → the last share 4166.66 (the first takes 4166.74)", link({ driver: "total", total: 50000, monthly: null, months: 12 }), {
+    total: 50000,
+    monthly: 4166.66,
+  });
+  check("p2-link from total: 10000 / 3 → 3333.33, not the first month's 3333.34", link({ driver: "total", total: 10000, monthly: null, months: 3 }).monthly, 3333.33);
+  check("p2-link from total mid-plan: (50000 − 16666.72) / 8 → 4166.66", link({ driver: "total", total: 50000, monthly: null, months: 12, ...MID }).monthly, 4166.66);
+  check("p2-link from total mid-plan: (48000 − 16666.72) / 8 → 3916.66", link({ driver: "total", total: 48000, monthly: null, months: 12, ...MID }).monthly, 3916.66);
+  check("p2-link from monthly: 4166.66 × 12 → 49999.92", link({ driver: "monthly", total: null, monthly: 4166.66, months: 12 }), { total: 49999.92, monthly: 4166.66 });
+  check(
+    "p2-link from monthly mid-plan: 16666.72 + 4166.66 × 8 (the remaining months only) → 50000",
+    link({ driver: "monthly", total: null, monthly: 4166.66, months: 12, ...MID }).total,
+    50000
+  );
+  check("p2-link from monthly mid-plan: 16666.72 + 3916.66 × 8 → 48000", link({ driver: "monthly", total: null, monthly: 3916.66, months: 12, ...MID }).total, 48000);
+  // Months change: the same fields re-derive from whichever was typed last.
+  const both = { total: 50000, monthly: 4166.66, months: 24 };
+  check("p2-link months → 24 after typing Total: Monthly re-derived (2083.33), Total kept", link({ driver: "total", ...both }), { total: 50000, monthly: 2083.33 });
+  check("p2-link months → 24 after typing Monthly: Total re-derived (99999.84), Monthly kept", link({ driver: "monthly", ...both }), { total: 99999.84, monthly: 4166.66 });
+  check(
+    "p2-link nothing to derive: Total 0 / −5 / null, months null / 2.5, every month frozen",
+    [
+      link({ driver: "total", total: 0, monthly: 9, months: 12 }),
+      link({ driver: "total", total: -5, monthly: 9, months: 12 }),
+      link({ driver: "total", total: null, monthly: 9, months: 12 }),
+      link({ driver: "total", total: 50000, monthly: 9, months: null }),
+      link({ driver: "total", total: 50000, monthly: 9, months: 2.5 }),
+      link({ driver: "total", total: 50000, monthly: 9, months: 4, ...MID }),
+    ].map((r) => r.monthly),
+    [null, null, null, null, null, null]
+  );
+  check(
+    "p2-link nothing to derive from Monthly: 0 / null / every month frozen → Total null",
+    [
+      link({ driver: "monthly", total: 9, monthly: 0, months: 12 }),
+      link({ driver: "monthly", total: 9, monthly: null, months: 12 }),
+      link({ driver: "monthly", total: 9, monthly: 100, months: 4, ...MID }),
+    ].map((r) => r.total),
+    [null, null, null]
+  );
+}
+
+// ---------- Part 7 (A54–A56): the form's schedule preview ----------
+{
+  const preview = (a) => installmentPreview({ plan: null, ledger: emptyLedger, startYear: 2027, startMonth: 0, currentHold: 0, ...a });
+  const ym = (year, month) => ({ year, month });
+  check("p2-preview new plan 10000 / 3: the first month alone (remainder), then one each line", preview({ total: 10000, months: 3 }), {
+    lines: [
+      { from: ym(2027, 0), amount: 3333.34, isEach: false },
+      { from: ym(2027, 1), to: ym(2027, 2), amount: 3333.33, isEach: true },
+    ],
+    total: 10000,
+    holdChange: 10000,
+  });
+  check("p2-preview new plan 12000 / 12: equal months → one each line Jan–Dec", preview({ total: 12000, months: 12 }), {
+    lines: [{ from: ym(2027, 0), to: ym(2027, 11), amount: 1000, isEach: true }],
+    total: 12000,
+    holdChange: 12000,
+  });
+  check("p2-preview new plan 100.01 / 2: a one-month each line has no `to`", preview({ total: 100.01, months: 2 }).lines, [
+    { from: ym(2027, 0), amount: 50.01, isEach: false },
+    { from: ym(2027, 1), amount: 50, isEach: true },
+  ]);
+  check("p2-preview starts at the start month and runs into the next year", preview({ total: 600, months: 6, startMonth: 9 }).lines, [
+    { from: ym(2027, 9), to: ym(2028, 2), amount: 100, isEach: true },
+  ]);
+  check(
+    "p2-preview no plan: months 1 / 61 / 2.5, total 0 / −1 / NaN",
+    [
+      preview({ total: 1000, months: 1 }),
+      preview({ total: 1000, months: 61 }),
+      preview({ total: 1000, months: 2.5 }),
+      preview({ total: 0, months: 12 }),
+      preview({ total: -1, months: 12 }),
+      preview({ total: NaN, months: 12 }),
+    ],
+    [null, null, null, null, null, null]
+  );
+
+  // Mid-plan: ₱50,000/12 with Jan–Apr paid (Σ 16666.72), held 33333.28.
+  const mid = (total, months, currentHold = 33333.28) => preview({ plan: P, ledger: ledgerOf(Q4), total, months, currentHold });
+  check("p2-preview mid-plan unchanged: 4 billed for 16666.72, May–Dec 4166.66 each, hold unchanged", mid(50000, 12), {
+    billed: { count: 4, amount: 16666.72 },
+    lines: [{ from: ym(2027, 4), to: ym(2027, 11), amount: 4166.66, isEach: true }],
+    total: 50000,
+    holdChange: 0,
+  });
+  check("p2-preview mid-plan → 48000: May–Dec 3916.66 each, hold −2000", mid(48000, 12), {
+    billed: { count: 4, amount: 16666.72 },
+    lines: [{ from: ym(2027, 4), to: ym(2027, 11), amount: 3916.66, isEach: true }],
+    total: 48000,
+    holdChange: -2000,
+  });
+  check("p2-preview mid-plan → 50000.05: May (the first unbilled) takes the remainder", mid(50000.05, 12).lines, [
+    { from: ym(2027, 4), amount: 4166.71, isEach: false },
+    { from: ym(2027, 5), to: ym(2027, 11), amount: 4166.66, isEach: true },
+  ]);
+  check("p2-preview mid-plan → 18 months: 2381.06 in May, then 2380.94 each to Jun 2028", mid(50000, 18).lines, [
+    { from: ym(2027, 4), amount: 2381.06, isEach: false },
+    { from: ym(2027, 5), to: ym(2028, 5), amount: 2380.94, isEach: true },
+  ]);
+  check(
+    "p2-preview holdChange = new remaining − currentHold (0 on a card switch, a stale hold)",
+    [mid(48000, 12, 0).holdChange, mid(48000, 12, 30000).holdChange, mid(60000, 12, 33333.28).holdChange],
+    [31333.28, 1333.28, 10000]
+  );
+  // A part-paid month: its unpaid part sits in the card's hold today, so it stays in the hold after the edit.
+  const partPlan = planOfState(PART_ONLY);
+  const partLedger = ledgerOf(PART_ONLY);
+  const partHold = installmentProgress(partPlan, partLedger).remainingAmount;
+  const partChange = (total, months) =>
+    installmentPreview({ plan: partPlan, ledger: partLedger, total, months, startYear: 2027, startMonth: 0, currentHold: partHold }).holdChange;
+  check("p2-preview part-paid first month: the plan holds 49000 now", partHold, 49000);
+  check("p2-preview part-paid, total and months unchanged → holdChange 0", partChange(50000, 12), 0);
+  check("p2-preview part-paid, total raised by 1000 → holdChange +1000", partChange(51000, 12), 1000);
+  check("p2-preview part-paid, months extended with the same total → holdChange 0", partChange(50000, 18), 0);
+  check("p2-preview part-paid, total lowered by 2000 → holdChange −2000", partChange(48000, 12), -2000);
+  check(
+    "p2-preview unedited plan gives holdChange 0 with no paid month, a part-paid month and paid months",
+    [s0, PART_ONLY, Q4].map((state) => {
+      const plan = planOfState(state);
+      const ledger = ledgerOf(state);
+      const { installmentTotal: total, installmentMonths: months } = plan;
+      return installmentPreview({
+        plan,
+        ledger,
+        total,
+        months,
+        startYear: 2027,
+        startMonth: 0,
+        currentHold: installmentProgress(plan, ledger).remainingAmount,
+      }).holdChange;
+    }),
+    [0, 0, 0]
+  );
+  // Σ over the lines' months === new total − already charged, swept (centavos).
+  const monthsIn = (line) => (line.to ? line.to.year * 12 + line.to.month - (line.from.year * 12 + line.from.month) + 1 : 1);
+  let swept = 0;
+  for (const total of [16666.73, 33333.33, 48000, 50000, 50000.05, 60000, 99999.99]) {
+    for (const months of [5, 6, 8, 12, 18, 60]) {
+      const p = mid(total, months);
+      const lineCents = sumBy(p.lines, (line) => toCents(line.amount) * monthsIn(line));
+      const count = sumBy(p.lines, monthsIn);
+      if (lineCents !== toCents(total) - toCents(p.billed.amount) || count !== months - 4 || p.billed.amount !== 16666.72) {
+        check(`p2-preview sweep ${total} / ${months}: Σ lines = total − billed over months − 4`, [lineCents, count], [toCents(total) - toCents(16666.72), months - 4]);
+      }
+      swept++;
+    }
+  }
+  check("p2-preview sweep: Σ lines = new total − 16666.72 over the unbilled months (42 worlds)", swept, 42);
+}
+
+// ---------- Part 7 (A22): the payoff sheet's credit impact ----------
+{
+  const impact = (amount, available = 50000) => payoffCreditImpact({ available, remaining: 33333.28, amount });
+  check("p2-impact amount = remaining unbilled → same, available unchanged", impact(33333.28), { kind: "same", available: 50000 });
+  check("p2-impact unknown available passes through", impact(33333.28, null), { kind: "same", available: null });
+  check("p2-impact fee +500 → drops by 500", impact(33833.28), { kind: "drops", by: 500 });
+  check("p2-impact rebate −500 → rises by 500", impact(32833.28), { kind: "rises", by: 500 });
+  check("p2-impact one centavo over → drops by 0.01", impact(33333.29), { kind: "drops", by: 0.01 });
+  check("p2-impact float noise rounds to same", payoffCreditImpact({ available: 1, remaining: 0.3, amount: 0.1 + 0.2 }).kind, "same");
+  // The fee / rebate rows agree with the payoff run: the available credit moves by exactly −by / +by.
+  const today = noon(2027, 5, 8);
+  const before = snapshot(SHAPES.plain, Q4, today).available;
+  check(
+    "p2-impact matches the real payoff's available-credit change (exact / fee / rebate)",
+    PAYOFFS.map(([, { state }, amount]) => {
+      const i = payoffCreditImpact({ available: before, remaining: 33333.28, amount });
+      const after = i.kind === "same" ? i.available : i.kind === "drops" ? before - i.by : before + i.by;
+      return toCents(after) === toCents(snapshot(SHAPES.plain, state, today).available);
+    }),
+    [true, true, true]
+  );
+  const sheet = readFileSync(new URL("components/expenses/PayOffInstallmentSheet.tsx", root), "utf8");
+  check(
+    "p2-impact pin: the sheet reads `₱X, no change` / `drops|rises by ₱Y`",
+    /`\$\{formatAmount\(available\)\}, no change`/.test(sheet) && /`\$\{impact\.kind\} by \$\{formatAmount\(impact\.by\)\}`/.test(sheet),
+    true
+  );
+}
+
+// ---------- Part 7 (A62, A63): a billed cycle's board state ----------
+{
+  // C: cut-off the 5th, due the 25th, so a Jan 3 charge is on the statement due Jan 25; a Jan 25 one on Feb 25's.
+  const cycle = { number: 2, totalMonths: 12, paidAt: iso(2027, 0, 25) };
+  const unpaidBill = () => [{ account: C, isPaid: false }];
+  const state = (a) =>
+    billedCycleState({ cycle, card: C, chargeAt: iso(2027, 0, 3), getCardBills: unpaidBill, paidOn: null, isPayoff: false, today: noon(2027, 0, 20), ...a });
+  check("p2-cycle open statement → due date, accent", state({}), { icon: "credit-card", tone: "accent", meta: "2 of 12 · due Jan 25", caption: "Charged Jan 3" });
+  check("p2-cycle due date passed, unpaid → N days late", state({ today: noon(2027, 1, 10) }), {
+    icon: "alert-triangle",
+    tone: "negative",
+    meta: "2 of 12 · 16 days late",
+    caption: "Charged Jan 3",
+  });
+  check("p2-cycle one day late is singular", state({ today: noon(2027, 0, 26) }).meta, "2 of 12 · 1 day late");
+  check("p2-cycle on the due day it is still open", state({ today: noon(2027, 0, 25) }).meta, "2 of 12 · due Jan 25");
+  check("p2-cycle statement paid → paid on its paid day", state({ getCardBills: () => [{ account: C, isPaid: true }], paidOn: noon(2027, 0, 22) }), {
+    icon: "check-circle",
+    tone: "positive",
+    meta: "2 of 12 · paid Jan 22",
+    caption: "Charged Jan 3",
+  });
+  check("p2-cycle no statement for the card → paid, no day", state({ getCardBills: () => [{ account: BPI, isPaid: false }] }).meta, "2 of 12 · paid");
+  check("p2-cycle a card without billing days → paid on the cycle's paidAt", state({ card: { ...C, statementDay: null } }), {
+    icon: "check-circle",
+    tone: "positive",
+    meta: "2 of 12 · paid Jan 25",
+    caption: "Charged Jan 3",
+  });
+  check("p2-cycle no charge row → paid on paidOn, no caption", state({ chargeAt: null, paidOn: noon(2027, 1, 1) }), {
+    icon: "check-circle",
+    tone: "positive",
+    meta: "2 of 12 · paid Feb 1",
+    caption: null,
+  });
+  check("p2-cycle a charge after today reads Charges, on the next statement", state({ chargeAt: iso(2027, 0, 25) }), {
+    icon: "credit-card",
+    tone: "accent",
+    meta: "2 of 12 · due Feb 25",
+    caption: "Charges Jan 25",
+  });
+  check("p2-cycle the payoff row swaps only the state text", state({ isPayoff: true, cycle: { ...cycle, number: 5 }, today: noon(2027, 1, 10) }), {
+    icon: "alert-triangle",
+    tone: "negative",
+    meta: "5 to 12 of 12 · paid off early",
+    caption: "Charged Jan 3",
+  });
+}
+
+// ---------- Part 7 (A76 group 2): the payoff, reopen and end-plan states, swept ----------
+{
+  const TODAYS_AFTER = [noon(2027, 4, 21), noon(2027, 4, 27), noon(2027, 5, 5), noon(2027, 5, 8)];
+  const states = {
+    "4 paid": Q4,
+    "paid off": PO,
+    "paid off + fee": PAYOFFS[1][1].state,
+    "paid off − rebate": PAYOFFS[2][1].state,
+    reopened: REOPENED,
+    "reopen undone": REOPEN_UNDONE,
+    "payoff undone": PAYOFF_UNDONE,
+    "ended after 4": END4.state,
+    "ended, Mar skipped": END_SKIPPED.state,
+    "ended at month 1": END1.state,
+    "Feb skipped": SKIPPED_FEB,
+    "Apr part-paid": LATER_PART,
+  };
+  let count = 0;
+  for (const [shapeName, shape] of Object.entries(SHAPES)) {
+    for (const today of TODAYS_AFTER) {
+      for (const [name, state] of Object.entries(states)) {
+        assertInvariants(`${name} ${shapeName} ${ymd(today)}`, shape, state, today);
+        count++;
+      }
+      const before = snapshot(shape, Q4, today);
+      for (const [name, { state }, amount] of PAYOFFS) {
+        const after = snapshot(shape, state, today);
+        check(
+          `p2-pay sweep ${name} ${shapeName} ${ymd(today)} [balance rise, hold, available]`,
+          [toCents(after.balance) - toCents(before.balance), after.hold, toCents(after.available)],
+          [toCents(amount), 0, toCents(LIMIT) - toCents(after.balance)]
+        );
+      }
+    }
+  }
+  console.log(`     payoff sweep: ${count} combinations (${Object.keys(states).length} states × ${TODAYS_AFTER.length} todays × ${Object.keys(SHAPES).length} shapes)`);
 }
 
 // ---------- Part 6 (A47): real schema, db/expenses.ts and a real exportBackup → importBackup ----------
@@ -884,7 +2273,8 @@ check("edge card without a limit", availableCreditFor(null, 9e5, 9e5), null);
   check("db-6.7 plan with a null end restores with the computed end", ends(row(normalized, plan.id)), [2027, 11]);
 
   // 6.8 update keeps a stored plan the caller didn't mention (D14).
-  // The edit form's fields (app/expense/add.tsx onSubmit) carry no plan keys; editForm mirrors that key set.
+  // The edit form's fields (app/expense/add.tsx onSubmit); editForm mirrors that key set with the plan keys undefined,
+  // which planFieldsForUpdate reads as omitted. db-6.8 submit (below) runs the form's real submit rule.
   const addSource = readFileSync(new URL("app/expense/add.tsx", root), "utf8");
   const formStart = addSource.indexOf("const fields: Omit<Expense");
   const formBlock = addSource.slice(formStart, addSource.indexOf("};", formStart));
@@ -905,10 +2295,11 @@ check("edge card without a limit", availableCreditFor(null, 9e5, 9e5), null);
     endYear: null,
     endMonth: null,
     accountId: e.accountId,
+    installmentTotal: undefined,
+    installmentMonths: undefined,
     ...extra,
   });
   check("db-6.8 editForm has the edit form's keys", Object.keys(editForm(plan)).sort(), formKeys);
-  check("db-6.8 the edit form sends no plan keys", formKeys.includes("installmentMonths") || formKeys.includes("installmentTotal"), false);
   // Each edit also runs the context's in-memory merge, kept per scenario for db-6.9.
   const edited = new Map();
   const editedRow = async (extra, after) => {
@@ -981,6 +2372,304 @@ check("edge card without a limit", availableCreditFor(null, 9e5, 9e5), null);
     /dispatch\(\{\s*type:\s*"UPDATE",\s*payload:\s*\{\s*\.\.\.existing,\s*\.\.\.fields,\s*\.\.\.planFieldsForUpdate\(existing,\s*fields\)\s*\}\s*\}\)/.test(readFileSync(new URL("context/ExpenseContext.tsx", root), "utf8")),
     true
   );
+
+  // p2-rev (A19): a new plan's revision columns are what a fresh insert stores (scheduleOf derives the same end).
+  const revision = installmentRevision(null, emptyLedger, { total: 50000, months: 12, startYear: 2027, startMonth: 0 });
+  const revised = newExpense(fields({ name: "Work Laptop", ...revision, endYear: null, endMonth: null }));
+  await insert(db, revised);
+  const planColumns = (r) => [r.endYear, r.endMonth, r.installmentMonths, r.installmentTotal, r.amount];
+  check("p2-rev new-plan revision === a fresh insert row's plan columns", planColumns(row(await rowsNow(), revised.id)), planColumns(revision));
+  // A paid-off-early plan (end capped at Apr) edited with no plan keys keeps every plan column, in the DB and in state.
+  check("p2-rev keyless edit of a paid-off-early plan keeps every plan column", await editedRow({ name: "R1", endYear: 2027, endMonth: 3 }, [{}]), [12, 50000, 2027, 3]);
+  check("p2-rev keyless edit of a paid-off-early plan: merged state === DB row", scheduleFields(edited.get("R1").merged), scheduleFields(edited.get("R1").stored));
+
+  // db-6.8 submit (A12): app/expense/add.tsx onSubmit, from `const isVar` up to the monthly amount, run as shipped,
+  // with `plan.saveFields` taken from utils/useInstallmentPlanForm.ts as shipped over the real planSaveFields.
+  // Fixed / Variable on a non-plan: plan keys present and undefined. Leaving a plan: null. Installment mode: explicit
+  // values. Installment mode on a locked plan: the stored start, amount / end / total / months undefined (kept).
+  const { parseReminder } = await import("../utils/reminders.ts");
+  const { stampPickedDay } = await import("../utils/dates/stampPickedDay.ts");
+  const { planSaveFields } = await import("../utils/expenses/installments/planSaveFields.ts");
+  const hookSource = readFileSync(new URL("utils/useInstallmentPlanForm.ts", root), "utf8");
+  const saveFieldsStart = hookSource.indexOf("  function saveFields(");
+  const saveFieldsCode = stripTypeScriptTypes(hookSource.slice(saveFieldsStart, hookSource.indexOf("\n  }\n", saveFieldsStart) + 4));
+  const saveFieldsOf = new Function("scope", `with (scope) {\n${saveFieldsCode}\nreturn saveFields;\n}`);
+  const submitStart = addSource.indexOf("const isVar = ");
+  const submitCode = stripTypeScriptTypes(addSource.slice(submitStart, addSource.indexOf("const monthlyAmount = ", submitStart)));
+  const submitBlock = new Function("scope", `with (scope) {\n${submitCode}\nreturn { ...fields, ...planFields };\n}`);
+  const formCard = { id: "c", dueDay: 25 };
+  const submitted = ({ editing = null, mode, locked = false }) =>
+    submitBlock(
+      scopeOf({
+        isRegular: editing ? editing.recurrence === "one-off" : false,
+        data: {
+          amountMode: mode,
+          amount: "4166.66",
+          hasEndDate: false,
+          endDate: "2027-12-01",
+          startDate: "2027-01-01",
+          category: "Shopping",
+          recurrence: "monthly",
+          dueDay: "25",
+          notes: "",
+          reminderDaysBefore: "",
+          paidDate: null,
+          accountId: "c",
+          installmentMonthly: "4166.67",
+          installmentTotal: "50000",
+          installmentMonths: "12",
+        },
+        editingExpense: editing,
+        plan: {
+          saveFields: saveFieldsOf(
+            scopeOf({ planSaveFields, editingPlan: editing && isInstallment(editing) ? editing : null, isTotalMonthsLocked: locked, payCard: formCard })
+          ),
+        },
+        payCard: formCard,
+        isInstallment,
+        parseReminder,
+        stampPickedDay,
+        dayjs,
+      })
+    );
+  // undefined spelled out: the FAIL line's JSON would print it as null.
+  const shown = (value) => (value === undefined ? "undefined" : value);
+  const planKeysOf = (payload) => [
+    "installmentTotal" in payload,
+    "installmentMonths" in payload,
+    shown(payload.installmentTotal),
+    shown(payload.installmentMonths),
+  ];
+  const pick = (payload, keys) => Object.fromEntries(keys.map((key) => [key, shown(payload[key])]));
+  const plainBill = newExpense(fields({ name: "Rent", installmentMonths: null, installmentTotal: null }));
+  const storedPlan = newExpense(fields({ name: "Running plan", endYear: 2027, endMonth: 11 }));
+  const paidOffPlan = newExpense(fields({ name: "Paid-off plan", endYear: 2027, endMonth: 4 }));
+  check("db-6.8 submit: Fixed edit of a non-plan → plan keys sent as undefined", planKeysOf(submitted({ editing: plainBill, mode: "fixed" })), [true, true, "undefined", "undefined"]);
+  check("db-6.8 submit: Variable edit of a non-plan → plan keys sent as undefined", planKeysOf(submitted({ editing: plainBill, mode: "variable" })), [true, true, "undefined", "undefined"]);
+  check("db-6.8 submit: a new Fixed bill → plan keys sent as undefined", planKeysOf(submitted({ mode: "fixed" })), [true, true, "undefined", "undefined"]);
+  check("db-6.8 submit: a plan switched to Fixed (leaving it) → null", planKeysOf(submitted({ editing: storedPlan, mode: "fixed" })), [true, true, null, null]);
+  check("db-6.8 submit: a plan switched to Variable (leaving it) → null", planKeysOf(submitted({ editing: storedPlan, mode: "variable" })), [true, true, null, null]);
+  // Leaving a plan with no end date also clears its derived end explicitly (null, not undefined → kept).
+  const leavingKeys = ["amount", "isVariable", "endYear", "endMonth", "installmentTotal", "installmentMonths"];
+  check(
+    "db-6.8 submit: plan → Fixed sends its amount and an explicit null end / total / months",
+    pick(submitted({ editing: storedPlan, mode: "fixed" }), leavingKeys),
+    { amount: 4166.66, isVariable: false, endYear: null, endMonth: null, installmentTotal: null, installmentMonths: null }
+  );
+  check(
+    "db-6.8 submit: plan → Variable sends no amount and an explicit null end / total / months",
+    pick(submitted({ editing: storedPlan, mode: "variable" }), leavingKeys),
+    { amount: null, isVariable: true, endYear: null, endMonth: null, installmentTotal: null, installmentMonths: null }
+  );
+  const explicit = {
+    isVariable: false,
+    amount: 4166.67,
+    startYear: 2027,
+    startMonth: 0,
+    installmentTotal: 50000,
+    installmentMonths: 12,
+    endYear: null,
+    endMonth: null,
+    recurrence: "monthly",
+    dueDay: 25,
+    reminderDaysBefore: null,
+  };
+  check("db-6.8 submit: Installment mode on a new bill → explicit plan values", pick(submitted({ mode: "installment" }), Object.keys(explicit)), explicit);
+  check("db-6.8 submit: Installment mode on a running plan → explicit plan values", pick(submitted({ editing: storedPlan, mode: "installment" }), Object.keys(explicit)), explicit);
+  const lockedKeys = ["amount", "startYear", "startMonth", "endYear", "endMonth", "installmentTotal", "installmentMonths"];
+  check(
+    "db-6.8 submit: a locked plan (paid off early) → stored start; amount / end / total / months undefined",
+    pick(submitted({ editing: { ...paidOffPlan, startYear: 2026, startMonth: 10 }, mode: "installment", locked: true }), lockedKeys),
+    {
+      amount: "undefined",
+      startYear: 2026,
+      startMonth: 10,
+      endYear: "undefined",
+      endMonth: "undefined",
+      installmentTotal: "undefined",
+      installmentMonths: "undefined",
+    }
+  );
+  check(
+    "db-6.8 submit: a locked plan (no months left) sends no end, so the stored one is kept",
+    pick(submitted({ editing: storedPlan, mode: "installment", locked: true }), ["amount", "endYear", "endMonth", "installmentTotal", "installmentMonths"]),
+    { amount: "undefined", endYear: "undefined", endMonth: "undefined", installmentTotal: "undefined", installmentMonths: "undefined" }
+  );
+  // planSaveFields directly: an unlocked plan sends explicit plan keys (per-month amount, end left to the db); a locked
+  // one sends none, keeping only the stored start. Leaving plan mode never reaches it: add.tsx's `isLeavingPlan` nulls.
+  const planValues = { installmentTotal: "48000", installmentMonthly: "3916.66", installmentMonths: "18" };
+  check("db-6.8 submit: the hook's saveFields block was found", saveFieldsStart > 0 && saveFieldsCode.includes("planSaveFields("), true);
+  check("db-6.8 planSaveFields unlocked → explicit total / months / per-month amount, end null", planSaveFields({ values: planValues, lockedPlan: null, dueDay: 7 }), {
+    isVariable: false,
+    amount: 3916.66,
+    installmentTotal: 48000,
+    installmentMonths: 18,
+    endYear: null,
+    endMonth: null,
+    recurrence: "monthly",
+    dueDay: 7,
+    reminderDaysBefore: null,
+  });
+  const lockedSave = planSaveFields({ values: planValues, lockedPlan: { ...paidOffPlan, startYear: 2026, startMonth: 10 }, dueDay: 7 });
+  check("db-6.8 planSaveFields locked → stored start only, every plan key present and undefined", [Object.keys(lockedSave).sort(), pick(lockedSave, Object.keys(lockedSave).sort())], [
+    ["amount", "endMonth", "endYear", "installmentMonths", "installmentTotal", "startMonth", "startYear"],
+    { amount: "undefined", endMonth: "undefined", endYear: "undefined", installmentMonths: "undefined", installmentTotal: "undefined", startMonth: 10, startYear: 2026 },
+  ]);
+  check(
+    "db-6.8 submit: leaving plan mode sends installmentTotal / installmentMonths explicit null (clears the plan)",
+    pick(submitted({ editing: storedPlan, mode: "fixed" }), ["installmentTotal", "installmentMonths"]),
+    { installmentTotal: null, installmentMonths: null }
+  );
+  // The payloads through the real update and the context's merge: leaving clears, a locked plan keeps its columns.
+  const submittedRow = async (expense, payload) => {
+    await insert(db, expense);
+    await update(db, expense.id, payload);
+    const r = row(await rowsNow(), expense.id);
+    const merged = { ...expense, ...payload, ...planFieldsForUpdate(expense, payload) };
+    return [[...plans(r), ...ends(r)], scheduleFields(merged), scheduleFields(r)];
+  };
+  const [leftRow, leftMerged, leftStored] = await submittedRow(newExpense(fields({ name: "Leaving plan" })), {
+    ...submitted({ editing: storedPlan, mode: "fixed" }),
+    name: "Leaving plan",
+  });
+  check("db-6.8 submit: leaving a plan clears it in the DB", leftRow, cleared);
+  check("db-6.8 submit: leaving a plan: merged state === DB row", leftMerged, leftStored);
+  // The locked payload (amount and end undefined) is only ever saved through updateExpense: see p2-db below.
+
+  // p2-db (A74, A47): every plan writer through the context harness over the real db/expenseWrites, state === DB row.
+  const expenseWrites = await import("../db/expenseWrites.ts");
+  const expenseMonthsDb = await import("../db/expenseMonths.ts");
+  const accountTransactionsDb = await import("../db/accountTransactions.ts");
+  const accountsDb = await import("../db/accounts.ts");
+  const dbWrites = {
+    setPlanState: expenseWrites.setPlanState,
+    setMonthState: expenseWrites.setMonthState,
+    insertExpense: expenseWrites.insertExpense,
+    editExpense: expenseWrites.editExpense,
+  };
+  const loadState = async () => ({
+    expenses: await getAll(),
+    ...monthMaps(await expenseMonthsDb.getAll()),
+    rows: await accountTransactionsDb.getAll(),
+  });
+  const h = contextOf({ state: await loadState(), accounts: await accountsDb.getAll(), now: WRITE_AT, writes: dbWrites });
+  const accountRow = (r) => [r.id, r.kind, r.accountId, r.amount, r.reversesId ?? null, r.expenseId, r.cycleYear, r.cycleMonth, r.note ?? null, r.createdAt];
+  const planIds = new Set();
+  const planSlice = ({ expenses, monthStatuses, monthAmounts, monthPaidAts, rows }) => {
+    const months = Object.keys(monthStatuses)
+      .filter((key) => planIds.has(key.split("|")[0]))
+      .sort()
+      .map((key) => [key, monthStatuses[key], monthAmounts[key] ?? null, monthPaidAts[key] ?? null]);
+    return {
+      expenses: byId(expenses.filter((e) => planIds.has(e.id))),
+      months,
+      rows: rows
+        .filter((r) => planIds.has(r.expenseId))
+        .map(accountRow)
+        .sort((x, y) => x[0].localeCompare(y[0])),
+    };
+  };
+  const stateMatchesDb = async (writer) => {
+    check(`p2-db ${writer}: state === DB (expense rows, months, card rows)`, planSlice(h.sim()), planSlice(await loadState()));
+  };
+  const added = async (name) => {
+    await h.addExpense(fields({ name }));
+    const expense = h.store.expense.expenses.find((e) => e.name === name);
+    planIds.add(expense.id);
+    return expense.id;
+  };
+  const markPaid = async (id, month) => {
+    const expense = h.expenseOf(id);
+    const amount = billProgressOf(expense, 2027, month, h.ledger()).left;
+    const paidAt = iso(2027, month, 25);
+    await h.commitMonth(id, 2027, month, { status: "paid", amount, paidAt }, {
+      payments: { expenseId: id, cycleYear: 2027, cycleMonth: month, inputs: [{ accountId: "c", amount, note: null, createdAt: paidAt }] },
+    });
+  };
+  const dbColumns = async (id) => columnsOf(row(await rowsNow(), id));
+
+  const paidOffId = await added("Payoff plan");
+  await stateMatchesDb("addExpense");
+  for (const month of [0, 1, 2, 3]) {
+    await markPaid(paidOffId, month);
+  }
+  await stateMatchesDb("mark paid ×4 (commitMonth)");
+  await h.payOffInstallment(paidOffId, { amount: installmentProgress(h.expenseOf(paidOffId), h.ledger()).remainingAmount, paidAt: PAID_AT });
+  await stateMatchesDb("payOffInstallment");
+  check("p2-db payoff: DB columns capped at May, months kept", await dbColumns(paidOffId), [2027, 4, 12, 50000, 4166.66]);
+  const paidOffRow = row(await rowsNow(), paidOffId);
+  check("p2-db payoff: the DB row has no cycle after May", [hasCycleIn(paidOffRow, 2027, 5), installmentCycles(paidOffRow).length], [false, 5]);
+  h.store.now = at(2027, 4, 20, 13);
+  const undoDbReopen = await h.unpayMonth(paidOffId, 2027, 4);
+  await stateMatchesDb("unpayMonth → reopen");
+  check("p2-db reopen: DB columns back to the scheduled end", await dbColumns(paidOffId), [2027, 11, 12, 50000, 4166.66]);
+  await undoDbReopen();
+  await stateMatchesDb("undo of the reopen");
+  check("p2-db undo of the reopen: DB columns capped again", await dbColumns(paidOffId), [2027, 4, 12, 50000, 4166.66]);
+  h.store.now = WRITE_AT;
+
+  const undoneId = await added("Undone payoff plan");
+  for (const month of [0, 1, 2, 3]) {
+    await markPaid(undoneId, month);
+  }
+  const undoDbPayoff = await h.payOffInstallment(undoneId, { amount: 33333.28, paidAt: PAID_AT });
+  await stateMatchesDb("payOffInstallment (second plan)");
+  await undoDbPayoff();
+  await stateMatchesDb("undo of the payoff");
+  check("p2-db undo of the payoff: DB columns back, payoff row gone", [await dbColumns(undoneId), h.accounts.getPayments(undoneId, 2027, 4)], [[2027, 11, 12, 50000, 4166.66], []]);
+
+  const endedId = await added("Ended plan");
+  await markPaid(endedId, 0);
+  await h.endInstallmentPlan(endedId);
+  await stateMatchesDb("endInstallmentPlan at month 1");
+  check("p2-db end at month 1: DB row is a plain finished bill", await dbColumns(endedId), [2027, 0, null, null, 4166.74]);
+
+  const editInput = (id, extra) => {
+    const { id: storedId, createdAt, ...rest } = h.expenseOf(id);
+    return { ...rest, ...extra };
+  };
+  await h.updateExpense(paidOffId, editInput(paidOffId, { installmentTotal: 60000, installmentMonths: 12 }));
+  await stateMatchesDb("updateExpense of a locked plan");
+  check("p2-db updateExpense of a paid-off plan keeps its DB columns", await dbColumns(paidOffId), [2027, 4, 12, 50000, 4166.66]);
+  // The form's locked payload (db-6.8 submit) through the same writer: the context fills in the stored plan columns.
+  const lockedStored = h.expenseOf(paidOffId);
+  await h.updateExpense(paidOffId, {
+    ...submitted({ editing: lockedStored, mode: "installment", locked: true }),
+    name: lockedStored.name,
+    accountId: lockedStored.accountId,
+  });
+  await stateMatchesDb("updateExpense with the form's locked payload");
+  check("db-6.8 submit: a locked plan's payload keeps 12 / 50000 / (2027, 4) and its amount in the DB", await dbColumns(paidOffId), [2027, 4, 12, 50000, 4166.66]);
+  check("db-6.8 submit: a locked plan's payload keeps its stored start", [h.expenseOf(paidOffId).startYear, h.expenseOf(paidOffId).startMonth], [lockedStored.startYear, lockedStored.startMonth]);
+  await h.updateExpense(undoneId, editInput(undoneId, { installmentTotal: 60000, installmentMonths: 12 }));
+  await stateMatchesDb("updateExpense with a revision");
+  check("p2-db updateExpense revises a running plan's DB total", (await dbColumns(undoneId))[3], 60000);
+
+  // Backup round trip of the paid-off and the month-1-ended plans, payoff row included.
+  const kept = new Set([paidOffId, endedId]);
+  const keptSlice = (snapshot) => {
+    const all = planSlice(snapshot);
+    return {
+      expenses: all.expenses.filter((e) => kept.has(e.id)),
+      months: all.months.filter(([key]) => kept.has(key.split("|")[0])),
+      rows: all.rows.filter((r) => kept.has(r[5])),
+    };
+  };
+  const beforeBackup = keptSlice(await loadState());
+  check("p2-db the round trip covers the payoff row", beforeBackup.rows.some((r) => r[1] === "payment" && r[8] === "Early payoff" && r[7] === 4), true);
+  await exportBackup();
+  const backupUri = [...globalThis.__recurFiles.keys()].filter((uri) => uri.startsWith("file:///recur-cache/recur-backup-")).at(-1);
+  const planBackup = JSON.parse(globalThis.__recurFiles.get(backupUri));
+  check("p2-db backup version 13", planBackup.version, 13);
+  const keptIds = [...kept];
+  const placeholders = keptIds.map(() => "?").join(", ");
+  await db.runAsync(`DELETE FROM account_transactions WHERE kind = 'reversal' AND expense_id IN (${placeholders})`, keptIds);
+  await db.runAsync(`DELETE FROM account_transactions WHERE expense_id IN (${placeholders})`, keptIds);
+  await db.runAsync(`DELETE FROM expense_months WHERE expense_id IN (${placeholders})`, keptIds);
+  await db.runAsync(`DELETE FROM expenses WHERE id IN (${placeholders})`, keptIds);
+  check("p2-db the plans are gone before the import", keptSlice(await loadState()), { expenses: [], months: [], rows: [] });
+  await importFrom(planBackup);
+  check("p2-db backup round trip: the paid-off and ended plans, months and card rows come back as exported", keptSlice(await loadState()), beforeBackup);
 }
 
 console.log(`card-installments-check: ${passed} passed, ${failures.length} failed`);

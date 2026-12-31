@@ -26,6 +26,10 @@ import { AppTabs } from "@/components/ui/AppTabs";
 import { AppText } from "@/components/ui/AppText";
 import { AppTextInput } from "@/components/ui/AppTextInput";
 import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { AmountModeField } from "@/components/expenses/AmountModeField";
+import { InstallmentAmountFields } from "@/components/expenses/InstallmentAmountFields";
+import { InstallmentMonthsField } from "@/components/expenses/InstallmentMonthsField";
+import { InstallmentSchedulePreview } from "@/components/expenses/InstallmentSchedulePreview";
 import { ReminderField } from "@/components/ReminderField";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { formatOrdinal, getDueDateForMonth } from "@/utils/dateHelpers";
@@ -37,7 +41,10 @@ import { useDeleteExpense } from "@/utils/useDeleteExpense";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
 import { guessAccount } from "@/utils/sms/guessAccount";
 import { parseTransactionSms } from "@/utils/sms/parseTransactionSms";
-import type { Expense, Recurrence, ExpenseFormValues, TOption } from "@/types";
+import { isInstallment } from "@/utils/expenses/installments/isInstallment";
+import { installmentFormFields } from "@/utils/expenses/installments/installmentFormFields";
+import { useInstallmentPlanForm } from "@/utils/useInstallmentPlanForm";
+import type { AmountMode, Expense, Recurrence, ExpenseFormValues, TOption } from "@/types";
 
 type ExpenseType = "regular" | "recurring";
 
@@ -78,6 +85,18 @@ function startOf(expense: Expense | null, fallbackYear: number, fallbackMonth: n
   return expense ? dayjs(expense.createdAt).startOf("month").toISOString() : monthStart(fallbackYear, fallbackMonth);
 }
 
+function amountModeOf(expense: Expense | null): AmountMode {
+  if (expense && isInstallment(expense)) {
+    return "installment";
+  }
+  return expense?.isVariable ? "variable" : "fixed";
+}
+
+// A plan's end month is derived from its months, so leaving Installment starts with "Set an end month" off.
+function hasOwnEndMonth(expense: Expense | null | undefined): boolean {
+  return expense != null && expense.endYear != null && !isInstallment(expense);
+}
+
 function endOf(expense: Expense | null, fallbackYear: number, fallbackMonth: number): string {
   return expense?.endYear != null
     ? monthStart(expense.endYear, expense.endMonth ?? 0)
@@ -94,7 +113,13 @@ export default function AddExpenseScreen() {
     sms?: string; // a bank or e-wallet SMS shared into Recur, read into the form
   }>();
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
-  const { addExpense, updateExpense, expenses, getMonthAmount, getMonthStatus } = useExpenses();
+  const {
+    addExpense,
+    updateExpense,
+    expenses,
+    getMonthAmount,
+    getMonthStatus,
+  } = useExpenses();
   const confirmDelete = useDeleteExpense();
   const navigation = useNavigation();
   const now = new Date();
@@ -119,6 +144,25 @@ export default function AddExpenseScreen() {
     return accountId && accounts.some((a) => a.id === accountId) ? accountId : CASH_ACCOUNT_ID;
   }
 
+  const form = useAppForm<ExpenseFormValues>({
+    mode: "onChange",
+    defaultValues: {
+      amount: editingExpense?.amount != null ? editingExpense.amount.toString() : shared?.amount?.toString() ?? "",
+      category: editingExpense?.category ?? lastUsedCategory,
+      // A new recurring bill starts without a due day, so it's picked rather than silently left on the 1st.
+      dueDay: editingExpense?.dueDay?.toString() ?? "",
+      recurrence: editingExpense?.recurrence ?? (type === "regular" ? "one-off" : "monthly"),
+      amountMode: amountModeOf(editingExpense),
+      ...installmentFormFields(editingExpense),
+      notes: editingExpense?.notes || editingExpense?.name || shared?.counterparty || "",
+      reminderDaysBefore: "",
+      paidDate: editingExpense?.paidDate ?? (shared?.day ? dayjs(shared.day).toISOString() : new Date().toISOString()),
+      startDate: startOf(editingExpense, currentYear, currentMonth),
+      hasEndDate: hasOwnEndMonth(editingExpense) || endPrompt === "1",
+      endDate: endOf(editingExpense, currentYear, currentMonth),
+      accountId: toKnownAccountId(initialAccountId),
+    },
+  });
   const {
     control,
     handleSubmit,
@@ -129,29 +173,12 @@ export default function AddExpenseScreen() {
     trigger,
     watch,
     formState: { isValid, isSubmitting, isDirty },
-  } = useAppForm<ExpenseFormValues>({
-    mode: "onChange",
-    defaultValues: {
-      amount: editingExpense?.amount != null ? editingExpense.amount.toString() : shared?.amount?.toString() ?? "",
-      category: editingExpense?.category ?? lastUsedCategory,
-      // A new recurring bill starts without a due day, so it's picked rather than silently left on the 1st.
-      dueDay: editingExpense?.dueDay?.toString() ?? "",
-      recurrence: editingExpense?.recurrence ?? (type === "regular" ? "one-off" : "monthly"),
-      isVariable: editingExpense?.isVariable ?? false,
-      notes: editingExpense?.notes || editingExpense?.name || shared?.counterparty || "",
-      reminderDaysBefore: "",
-      paidDate: editingExpense?.paidDate ?? (shared?.day ? dayjs(shared.day).toISOString() : new Date().toISOString()),
-      startDate: startOf(editingExpense, currentYear, currentMonth),
-      hasEndDate: editingExpense?.endYear != null || endPrompt === "1",
-      endDate: endOf(editingExpense, currentYear, currentMonth),
-      accountId: toKnownAccountId(initialAccountId),
-    },
-  });
+  } = form;
   const { allowLeave } = useDiscardGuard(isDirty);
 
   const categoryWatched = watch("category");
   const amountWatched = watch("amount");
-  const isVariableWatched = watch("isVariable");
+  const amountModeWatched = watch("amountMode");
   const hasEndDateWatched = watch("hasEndDate");
   const accountIdWatched = watch("accountId");
   const isYearlyWatched = watch("recurrence") === "yearly";
@@ -161,7 +188,12 @@ export default function AddExpenseScreen() {
   const payCard = isRegular
     ? undefined
     : accounts.find((a) => a.id === accountIdWatched && a.type === "credit");
-  const isVariableAmount = !!payCard || isVariableWatched;
+  const isVariableAmount = amountModeWatched === "variable";
+  const isInstallmentMode = !isRegular && amountModeWatched === "installment";
+
+  const plan = useInstallmentPlanForm({ form, editingExpense, payCard, isInstallmentMode });
+  const amountModeOptions: AmountMode[] =
+    payCard && !isYearlyWatched && plan.canOfferInstallment ? ["fixed", "variable", "installment"] : ["fixed", "variable"];
 
   function amountOverdraft(amount: string) {
     const parsedAmount = parseFloat(amount);
@@ -247,24 +279,34 @@ export default function AddExpenseScreen() {
         category: editingExpense.category,
         dueDay: editingExpense.dueDay.toString(),
         recurrence: editingExpense.recurrence,
-        isVariable: editingExpense.isVariable,
+        amountMode: amountModeOf(editingExpense),
+        ...installmentFormFields(editingExpense),
         monthlyAmount: "",
         notes: editingExpense.notes || editingExpense.name || "",
         reminderDaysBefore: toReminderFormValue(editingExpense.reminderDaysBefore),
         paidDate: editingExpense.paidDate ?? new Date().toISOString(),
         startDate: startOf(editingExpense, currentYear, currentMonth),
-        hasEndDate: editingExpense.endYear != null || endPrompt === "1",
+        hasEndDate: hasOwnEndMonth(editingExpense) || endPrompt === "1",
         endDate: endOf(editingExpense, currentYear, currentMonth),
         accountId: toKnownAccountId(editingExpense.accountId),
       });
     }
   }, [editingExpense]);
 
-  // Switching the type, the card or the variable amount changes which fields show and what Amount accepts, so the
+  // Switching the type, the card or the amount mode changes which fields show and what Amount accepts, so the
   // form is re-checked once the new fields have mounted.
   useUpdateEffect(() => {
     trigger();
-  }, [isRegular, !!payCard, isVariableAmount]);
+  }, [isRegular, !!payCard, amountModeWatched]);
+
+  // A mode the bill can't have (Installment on a yearly or non-card bill) falls back to Fixed. Waits for the accounts,
+  // since until then no card is known and an installment bill would lose its mode.
+  useUpdateEffect(() => {
+    if (isAccountsLoading || amountModeOptions.includes(amountModeWatched)) {
+      return;
+    }
+    setValue("amountMode", "fixed");
+  }, [isAccountsLoading, amountModeOptions.join(), amountModeWatched]);
 
   function switchType(next: ExpenseType) {
     if (next === (isRegular ? "regular" : "recurring")) {
@@ -281,7 +323,10 @@ export default function AddExpenseScreen() {
   }, [accountIdWatched, isVariableAmount, transactions]);
 
   const onSubmit = handleSubmit(async (data) => {
-    const isVar = isRegular ? false : !!payCard || data.isVariable;
+    const isVar = !isRegular && data.amountMode === "variable";
+    // Leaving an installment plan clears it (null); any other edit leaves the stored plan as it is (undefined).
+    const isLeavingPlan =
+      editingExpense != null && isInstallment(editingExpense) && (isRegular || data.amountMode !== "installment");
     const parsedAmount = data.amount.trim() !== "" ? parseFloat(data.amount) : null;
     const endActive = !isRegular && data.hasEndDate;
     const endParsed = endActive ? dayjs(data.endDate).toDate() : null;
@@ -304,14 +349,18 @@ export default function AddExpenseScreen() {
       endYear: endParsed ? endParsed.getFullYear() : null,
       endMonth: endParsed ? endParsed.getMonth() : null,
       accountId: data.accountId,
+      installmentTotal: isLeavingPlan ? null : undefined,
+      installmentMonths: isLeavingPlan ? null : undefined,
     };
+    const isPlanMode = !isRegular && data.amountMode === "installment";
+    const planFields = isPlanMode ? plan.saveFields(data) : {};
     const monthlyAmount = isVar ? { year: currentYear, month: currentMonth, amount: parsedAmount } : undefined;
 
     try {
       if (isEditing && id) {
-        await updateExpense(id, fields, monthlyAmount);
+        await updateExpense(id, { ...fields, ...planFields }, monthlyAmount);
       } else {
-        await addExpense(fields, monthlyAmount);
+        await addExpense({ ...fields, ...planFields }, monthlyAmount);
       }
     } catch (e) {
       alertFailure("Save failed", e);
@@ -332,6 +381,9 @@ export default function AddExpenseScreen() {
   function describeSaveBlocker(): string {
     if (categoryWatched === "") {
       return "Pick a category to save";
+    }
+    if (isInstallmentMode) {
+      return plan.saveBlocker();
     }
     const isAmountEmpty = amountWatched.trim() === "";
     if (!isVariableAmount && isAmountEmpty && isRegular) {
@@ -364,6 +416,10 @@ export default function AddExpenseScreen() {
         count += 1;
       }
       router.dismiss(count);
+    }, () => {
+      // "End plan instead": the plan stays, only the form closes.
+      allowLeave();
+      router.back();
     });
   }
 
@@ -402,6 +458,8 @@ export default function AddExpenseScreen() {
               label="Pay from"
               value={accounts.find((a) => a.id === value)?.name ?? "Cash"}
               onPress={() => accountSheetRef.current?.present()}
+              isLocked={plan.isMidPlan}
+              lockedCaption={plan.billedLockCaption}
               caption={
                 payCard
                   ? payCard.dueDay != null ? `Due with the card bill (day ${payCard.dueDay})` : "Due with the card bill"
@@ -425,39 +483,70 @@ export default function AddExpenseScreen() {
           )}
         />
 
-        <Controller
-          control={control}
-          name="amount"
-          rules={{
-            validate: (v) => {
-              if (!isVariableAmount) {
-                if (v === "" || v === undefined) {
-                  // A regular expense is money already spent, so it needs an amount.
-                  return isRegular ? "Enter an amount" : true;
-                }
-                if (!isValidAmount(v)) {
-                  return "Must be ≥ 0.01";
-                }
-              }
-              return paidSoFarError(v) ?? amountOverdraft(v)?.message ?? true;
-            },
-          }}
-          render={({ field: { value, onChange, onBlur }, fieldState }) => (
-            <>
-              <AppTextInput
-                autoFocus={!id}
-                label={isVariableAmount ? "This month's amount (₱)" : "Amount (₱)"}
-                isAmount
+        {payCard && (
+          <Controller
+            control={control}
+            name="amountMode"
+            render={({ field: { value, onChange } }) => (
+              <AmountModeField
+                options={amountModeOptions}
                 value={value}
-                onChangeText={onChange}
-                onBlur={onBlur}
-                placeholder="0.00"
-                error={fieldState.isTouched || amountOverdraft(value) ? fieldState.error?.message : undefined}
+                onChange={onChange}
+                isDisabled={plan.isModeLocked}
+                caption={plan.modeLockCaption}
               />
-              <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
-            </>
-          )}
-        />
+            )}
+          />
+        )}
+
+        {isInstallmentMode && (
+          <InstallmentAmountFields
+            control={control}
+            driver={plan.driver}
+            onDriverChange={plan.relinkAmounts}
+            derivedCaption={plan.derivedCaption}
+            isTotalDisabled={plan.isTotalMonthsLocked}
+            totalError={plan.planCheck?.totalError}
+            monthlyError={plan.driver === "monthly" ? plan.planCheck?.totalError : undefined}
+          />
+        )}
+
+        {!isInstallmentMode && (
+          <Controller
+            control={control}
+            name="amount"
+            rules={{
+              validate: (v) => {
+                if (!isVariableAmount) {
+                  if (v === "" || v === undefined) {
+                    // A regular expense is money already spent, so it needs an amount.
+                    return isRegular ? "Enter an amount" : true;
+                  }
+                  if (!isValidAmount(v)) {
+                    return "Must be ≥ 0.01";
+                  }
+                }
+                return paidSoFarError(v) ?? amountOverdraft(v)?.message ?? true;
+              },
+            }}
+            render={({ field: { value, onChange, onBlur }, fieldState }) => (
+              <>
+                <AppTextInput
+                  autoFocus={!id}
+                  label={isVariableAmount ? "This month's amount (₱)" : "Amount (₱)"}
+                  caption={payCard && isVariableAmount ? "Asks for the amount each month" : undefined}
+                  isAmount
+                  value={value}
+                  onChangeText={onChange}
+                  onBlur={onBlur}
+                  placeholder="0.00"
+                  error={fieldState.isTouched || amountOverdraft(value) ? fieldState.error?.message : undefined}
+                />
+                <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
+              </>
+            )}
+          />
+        )}
 
         {/* The bill's title in every list (stored as notes). */}
         <Controller
@@ -475,6 +564,43 @@ export default function AddExpenseScreen() {
             />
           )}
         />
+
+        {isInstallmentMode && (
+          <>
+            <InstallmentMonthsField
+              control={control}
+              isDisabled={plan.isTotalMonthsLocked}
+              caption={plan.isTotalMonthsLocked ? plan.planLockCaption : undefined}
+              error={plan.monthsFieldError}
+              planError={plan.planError}
+            />
+
+            {/* The month whose card bill carries the first share. */}
+            <View testID="installment-first-bill-field">
+              <Controller
+                control={control}
+                name="startDate"
+                render={({ field: { value, onChange } }) => (
+                  <AppMonthField
+                    label="First bill"
+                    value={value}
+                    onChange={(iso) => {
+                      onChange(iso);
+                      trigger("endDate");
+                    }}
+                    caption={plan.firstBillCaption}
+                    isLocked={plan.isMidPlan}
+                    lockedCaption={plan.billedLockCaption}
+                  />
+                )}
+              />
+            </View>
+
+            {plan.preview && payCard && (
+              <InstallmentSchedulePreview preview={plan.preview} cardName={payCard.name} isMidPlan={plan.isMidPlan} />
+            )}
+          </>
+        )}
 
         {isRegular && (
           <Controller
@@ -512,13 +638,15 @@ export default function AddExpenseScreen() {
               />
             )}
 
-            <Controller
-              control={control}
-              name="recurrence"
-              render={({ field: { value, onChange } }) => (
-                <AppRadioGroup label="Repeats" options={RECURRENCE_OPTIONS} value={value} onChange={onChange} />
-              )}
-            />
+            {!isInstallmentMode && (
+              <Controller
+                control={control}
+                name="recurrence"
+                render={({ field: { value, onChange } }) => (
+                  <AppRadioGroup label="Repeats" options={RECURRENCE_OPTIONS} value={value} onChange={onChange} />
+                )}
+              />
+            )}
 
             {!payCard && (
               <Controller
@@ -531,53 +659,57 @@ export default function AddExpenseScreen() {
             )}
 
             {/* First month with a payment due. For yearly plans it's also the month it comes back every year. */}
-            <Controller
-              control={control}
-              name="startDate"
-              render={({ field: { value, onChange } }) => (
-                <AppMonthField
-                  label={isYearlyWatched ? "First due" : "Starts"}
-                  value={value}
-                  onChange={(iso) => {
-                    onChange(iso);
-                    trigger("endDate");
-                  }}
-                  caption={isYearlyWatched ? yearlyCaption : undefined}
-                />
-              )}
-            />
-
-            {!payCard && (
+            {!isInstallmentMode && (
               <Controller
                 control={control}
-                name="isVariable"
+                name="startDate"
                 render={({ field: { value, onChange } }) => (
-                  <AppCheckRow
-                    label="Variable amount"
-                    description="Amount changes each month"
-                    checked={value}
-                    onToggle={onChange}
+                  <AppMonthField
+                    label={isYearlyWatched ? "First due" : "Starts"}
+                    value={value}
+                    onChange={(iso) => {
+                      onChange(iso);
+                      trigger("endDate");
+                    }}
+                    caption={isYearlyWatched ? yearlyCaption : undefined}
                   />
                 )}
               />
             )}
 
-            <Controller
-              control={control}
-              name="hasEndDate"
-              render={({ field: { value, onChange } }) => (
-                <AppCheckRow
-                  label="Set an end month"
-                  description="Stops recurring after this month"
-                  checked={value}
-                  onToggle={(checked) => {
-                    onChange(checked);
-                    trigger("endDate");
-                  }}
-                />
-              )}
-            />
-            {hasEndDateWatched && (
+            {!payCard && (
+              <Controller
+                control={control}
+                name="amountMode"
+                render={({ field: { value, onChange } }) => (
+                  <AppCheckRow
+                    label="Variable amount"
+                    description="Amount changes each month"
+                    checked={value === "variable"}
+                    onToggle={(checked) => onChange(checked ? "variable" : "fixed")}
+                  />
+                )}
+              />
+            )}
+
+            {!isInstallmentMode && (
+              <Controller
+                control={control}
+                name="hasEndDate"
+                render={({ field: { value, onChange } }) => (
+                  <AppCheckRow
+                    label="Set an end month"
+                    description="Stops recurring after this month"
+                    checked={value}
+                    onToggle={(checked) => {
+                      onChange(checked);
+                      trigger("endDate");
+                    }}
+                  />
+                )}
+              />
+            )}
+            {!isInstallmentMode && hasEndDateWatched && (
               <Controller
                 control={control}
                 name="endDate"

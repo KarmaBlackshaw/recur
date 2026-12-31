@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import { range, sumBy } from '@/utils/collections';
 import { getDueDateForMonth, hasCycleIn } from '@/utils/dateHelpers';
 import { expenseTitle } from '@/utils/expenseHelpers';
+import { isEmptyInstallmentCycle } from '@/utils/expenses/installments/isEmptyInstallmentCycle';
 import { billReminderLead, planReminders, reminderLead } from '@/utils/reminders';
 import { requestNotificationPermission } from '@/utils/systemScreens';
 import type { Account, CardBill, Expense, Status } from '@/types';
@@ -126,9 +127,13 @@ export function getExpenseReminders(
       if (getMonthStatus(expense.id, year, month) !== 'unpaid') {
         continue;
       }
+      const amount = getDisplayAmount(expense, year, month);
+      if (isEmptyInstallmentCycle(expense, amount)) {
+        continue;
+      }
       reminders.push({
         title: expenseTitle(expense),
-        amount: getDisplayAmount(expense, year, month),
+        amount,
         dueDate: getDueDateForMonth(expense.dueDay, year, month),
         daysBefore,
         target: isOneOff ? undefined : { expenseId: expense.id, year, month },

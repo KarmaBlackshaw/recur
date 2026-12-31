@@ -15,6 +15,10 @@ interface Props {
   onPress: () => void;
   caption?: string;
   error?: string;
+  // Read-only: not pressable, a lock glyph replaces the icon, the value is dimmed.
+  isLocked?: boolean;
+  // Shown under a locked field instead of `caption`.
+  lockedCaption?: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
 }
@@ -28,36 +32,41 @@ export function AppSelectField({
   onPress,
   caption,
   error,
+  isLocked = false,
+  lockedCaption,
   accessibilityLabel,
   accessibilityHint,
 }: Props) {
   const isEmpty = value === "";
+  const valueTone = isEmpty ? "text-textMuted" : isLocked ? "text-textSecondary" : "text-white";
+  const helperText = isLocked && lockedCaption ? lockedCaption : caption;
   return (
     <View>
       <AppLabel>{label}</AppLabel>
       <TouchableOpacity
         className={`bg-surface border rounded-[10px] px-4 py-4 flex-row items-center justify-between gap-3 mb-1 ${error ? "border-overdue" : "border-border"}`}
         onPress={onPress}
+        disabled={isLocked}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel ?? `${label}, ${isEmpty ? placeholder ?? "not set" : value}`}
         accessibilityHint={error ?? accessibilityHint}
       >
         <AppText
           variant="body-medium"
-          className={`shrink text-base ${isEmpty ? "text-textMuted" : "text-white"}`}
+          className={`shrink text-base ${valueTone}`}
           numberOfLines={1}
         >
           {isEmpty ? placeholder : value}
         </AppText>
-        <Feather name={icon} size={16} color={colors.textMuted} />
+        <Feather name={isLocked ? "lock" : icon} size={16} color={colors.textMuted} />
       </TouchableOpacity>
       {error ? (
         <View className="flex-row items-center gap-1.5 mb-1" accessibilityLiveRegion="polite">
           <Feather name="alert-circle" size={12} color={colors.overdue} />
           <AppText variant="meta" className="text-overdue">{error}</AppText>
         </View>
-      ) : caption ? (
-        <AppText variant="caption" className="px-1 mb-2">{caption}</AppText>
+      ) : helperText ? (
+        <AppText variant="caption" className="px-1 mb-2">{helperText}</AppText>
       ) : null}
     </View>
   );

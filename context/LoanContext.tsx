@@ -20,6 +20,7 @@ import { useAccounts } from "@/context/AccountContext";
 import { buildReversal } from "@/utils/reversals/buildReversal";
 import { summarizeLoan, type TLoanSummary } from "@/utils/loans/summarizeLoan";
 import { loanOutChanges } from "@/utils/loans/loanOutChanges";
+import { accountTypeIn } from "@/utils/accounts/accountTypeIn";
 import { isLoanOutOf } from "@/utils/loans/isLoanOutOf";
 import { maxPaymentOn } from "@/utils/loans/maxPaymentOn";
 import { canChangeLoan } from "@/utils/loans/canChangeLoan";
@@ -186,7 +187,7 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
       assertDepositAccount(input.accountId);
     }
     const principal = round(input.principal, 2);
-    const error = accounts.overdraftError(loanOutChanges({ accountId: input.accountId, principal }));
+    const error = accounts.overdraftError(loanOutChanges({ accountId: input.accountId, principal }, accountTypeIn(accounts.accounts, input.accountId)));
     if (error) {
       throw error;
     }
@@ -208,7 +209,7 @@ export function LoanProvider({ children }: { children: React.ReactNode }) {
     if (!canChangeLoan({ current: { loan: existing, payments }, next: { loan: next, payments }, today })) {
       throw new Error("Payments exceed this loan");
     }
-    const error = accounts.overdraftError(loanOutChanges(next), isLoanOutOf(id));
+    const error = accounts.overdraftError(loanOutChanges(next, accountTypeIn(accounts.accounts, next.accountId)), isLoanOutOf(id));
     if (error) {
       throw error;
     }

@@ -6,7 +6,8 @@ import { newId } from "@/db/accountTransactions";
 import type { Expense, Status } from "@/types";
 
 const COLUMNS =
-  "id, name, category, amount, dueDay, recurrence, status, is_variable, reminder_days_before, notes, createdAt, paid_date, start_year, start_month, end_year, end_month, account_id";
+  "id, name, category, amount, dueDay, recurrence, status, is_variable, reminder_days_before, notes, createdAt, paid_date, start_year, start_month, end_year, end_month, account_id, split_group_id, reverted_at";
+const PLACEHOLDERS = COLUMNS.split(", ").map(() => "?").join(", ");
 
 export type ExpenseFields = Omit<Expense, "id" | "createdAt">;
 
@@ -33,6 +34,7 @@ export async function getAll(): Promise<Expense[]> {
     reminder_days_before: number | null; notes: string | null; createdAt: string;
     paid_date: string | null; start_year: number | null; start_month: number | null;
     end_year: number | null; end_month: number | null; account_id: string | null;
+    split_group_id: string | null; reverted_at: string | null;
   }>(`SELECT ${COLUMNS} FROM expenses ORDER BY dueDay ASC`);
   return rows.map((r) => ({
     id: r.id,
@@ -52,6 +54,8 @@ export async function getAll(): Promise<Expense[]> {
     endYear: r.end_year ?? null,
     endMonth: r.end_month ?? null,
     accountId: r.account_id ?? null,
+    splitGroupId: r.split_group_id ?? null,
+    revertedAt: r.reverted_at ?? null,
   }));
 }
 
@@ -68,8 +72,8 @@ export function newExpense(e: ExpenseFields): Expense {
 
 export async function insert(txn: SQLiteDatabase, e: Expense): Promise<void> {
   await txn.runAsync(
-    `INSERT INTO expenses (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [e.id, e.name, e.category, e.amount, e.dueDay, e.recurrence, e.status, e.isVariable ? 1 : 0, e.reminderDaysBefore ?? null, e.notes ?? null, e.createdAt, e.paidDate ?? null, e.startYear ?? null, e.startMonth ?? null, e.endYear ?? null, e.endMonth ?? null, e.accountId ?? null]
+    `INSERT INTO expenses (${COLUMNS}) VALUES (${PLACEHOLDERS})`,
+    [e.id, e.name, e.category, e.amount, e.dueDay, e.recurrence, e.status, e.isVariable ? 1 : 0, e.reminderDaysBefore ?? null, e.notes ?? null, e.createdAt, e.paidDate ?? null, e.startYear ?? null, e.startMonth ?? null, e.endYear ?? null, e.endMonth ?? null, e.accountId ?? null, e.splitGroupId ?? null, e.revertedAt ?? null]
   );
   await touchCategory({ name: e.category, at: e.createdAt, db: txn });
 }
@@ -79,13 +83,14 @@ export async function insert(txn: SQLiteDatabase, e: Expense): Promise<void> {
 export async function insertWithId(e: Expense, db?: SQLiteDatabase): Promise<number> {
   const conn = db ?? (await getDB());
   const result = await conn.runAsync(
-    `INSERT OR IGNORE INTO expenses (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [e.id, e.name, e.category, e.amount, e.dueDay, e.recurrence, e.status, e.isVariable ? 1 : 0, e.reminderDaysBefore ?? null, e.notes ?? null, e.createdAt, e.paidDate ?? null, e.startYear ?? null, e.startMonth ?? null, e.endYear ?? null, e.endMonth ?? null, e.accountId ?? null]
+    `INSERT OR IGNORE INTO expenses (${COLUMNS}) VALUES (${PLACEHOLDERS})`,
+    [e.id, e.name, e.category, e.amount, e.dueDay, e.recurrence, e.status, e.isVariable ? 1 : 0, e.reminderDaysBefore ?? null, e.notes ?? null, e.createdAt, e.paidDate ?? null, e.startYear ?? null, e.startMonth ?? null, e.endYear ?? null, e.endMonth ?? null, e.accountId ?? null, e.splitGroupId ?? null, e.revertedAt ?? null]
   );
   await touchCategory({ name: e.category, at: e.createdAt, db: conn });
   return result.changes;
 }
 
+// splitGroupId / revertedAt ride in ExpenseFields but are intentionally not written here, so a single-row edit keeps its group.
 export async function update(txn: SQLiteDatabase, id: string, e: ExpenseFields): Promise<void> {
   const schedule = scheduleOf(e);
   await txn.runAsync(
@@ -98,4 +103,23 @@ export async function update(txn: SQLiteDatabase, id: string, e: ExpenseFields):
 // Deletes the expense; its months go with it (ON DELETE CASCADE).
 export async function remove(txn: SQLiteDatabase, id: string): Promise<void> {
   await txn.runAsync("DELETE FROM expenses WHERE id = ?", [id]);
+}
+
+// Hard-deletes a split group's expenses. expense_id has no FK, so their account rows are deleted first;
+// reversals go with their originals (reverses_id ON DELETE CASCADE), months with the expenses.
+export async function removeByGroup(txn: SQLiteDatabase, splitGroupId: string): Promise<void> {
+  await txn.runAsync(
+    "DELETE FROM account_transactions WHERE expense_id IN (SELECT id FROM expenses WHERE split_group_id = ?)",
+    [splitGroupId]
+  );
+  await txn.runAsync("DELETE FROM expenses WHERE split_group_id = ?", [splitGroupId]);
+}
+
+// Returns how many of the group's expenses were still live.
+export async function markRevertedByGroup(txn: SQLiteDatabase, splitGroupId: string, revertedAt: string): Promise<number> {
+  const result = await txn.runAsync(
+    "UPDATE expenses SET reverted_at = ? WHERE split_group_id = ? AND reverted_at IS NULL",
+    [revertedAt, splitGroupId]
+  );
+  return result.changes;
 }

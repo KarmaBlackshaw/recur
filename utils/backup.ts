@@ -24,6 +24,8 @@ import { LOGO_DIR } from '@/utils/accountLogo/logoDir';
 import { resolveAccountLogo } from '@/utils/accountLogo/resolveAccountLogo';
 import { newLoanPhotoPath } from '@/utils/loanPhotos/newLoanPhotoPath';
 import { resolveLoanPhoto } from '@/utils/loanPhotos/resolveLoanPhoto';
+import { hasValidSplitFields } from '@/utils/splits/hasValidSplitFields';
+import { withSplitDefaults } from '@/utils/splits/withSplitDefaults';
 import {
   TRANSACTION_KIND_LABEL,
   LOAN_INTEREST_TYPE_LABEL,
@@ -36,7 +38,7 @@ import {
   type TransferTemplate,
 } from '@/types';
 
-const BACKUP_VERSION = 11;
+const BACKUP_VERSION = 12;
 
 // The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
 const BACKUP_PREFERENCE_KEYS = [
@@ -65,7 +67,7 @@ interface BackupLoanPhoto {
 }
 
 interface BackupFile {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
   exportedAt: string;
   expenses: Expense[];
   categories: string[];
@@ -146,7 +148,8 @@ function isValidExpense(value: unknown): value is Expense {
     isRecord(value) &&
     REQUIRED_EXPENSE_FIELDS.every((field) => value[field] !== undefined && value[field] !== null) &&
     typeof value.recurrence === 'string' &&
-    RECURRENCES.includes(value.recurrence)
+    RECURRENCES.includes(value.recurrence) &&
+    hasValidSplitFields(value)
   );
 }
 
@@ -186,6 +189,7 @@ function isValidLoan(value: unknown): value is TBackupLoan {
     typeof value.createdAt !== 'string' ||
     typeof value.principal !== 'number' ||
     !isOptionalString(value.revertedAt) ||
+    !hasValidSplitFields(value) ||
     (value.photos !== undefined && !isArrayOf(value.photos, isString)) ||
     !isRecord(value.interest) ||
     typeof value.interest.type !== 'string' ||
@@ -308,7 +312,7 @@ function parseBackup(content: string): BackupContents {
   }
 
   return {
-    expenses,
+    expenses: expenses.map(withSplitDefaults),
     categories: categories.filter(isString),
     incomeCategories: incomeCategories.filter(isString),
     accounts,
@@ -317,7 +321,7 @@ function parseBackup(content: string): BackupContents {
       reversesId: transaction.reversesId ?? null,
       repaymentId: transaction.repaymentId ?? null,
     })),
-    loans: loans.map((loan) => ({ ...loan, revertedAt: loan.revertedAt ?? null, photos: loan.photos ?? [] })),
+    loans: loans.map((loan) => ({ ...withSplitDefaults(loan), photos: loan.photos ?? [] })),
     months,
     cardBills,
     transferTemplates,

@@ -72,7 +72,7 @@ type Action =
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case "LOAD":
-      return { ...state, expenses: action.payload, loading: false };
+      return { ...state, expenses: action.payload.filter((e) => e.revertedAt == null), loading: false };
     case "ADD":
       return {
         ...state,

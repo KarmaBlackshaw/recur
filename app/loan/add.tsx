@@ -24,6 +24,7 @@ import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { sanitizeAmount } from "@/utils/amountInput";
 import { formatAmount } from "@/utils/formatAmount";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { accountTypeIn } from "@/utils/accounts/accountTypeIn";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { summarizeLoan } from "@/utils/loans/summarizeLoan";
 import { canChangeLoan } from "@/utils/loans/canChangeLoan";
@@ -201,7 +202,7 @@ export default function AddLoanScreen() {
       loanOutChanges({
         accountId: isLentBeforeRecur ? null : accountId,
         principal: parseFloat(amount),
-      }),
+      }, accountTypeIn(accounts.accounts, accountId)),
       isEditing && id ? isLoanOutOf(id) : undefined
     );
   }

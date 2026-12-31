@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
-import { findOverdraft } from "../utils/accounts/findOverdraft.ts";
-import { loanOutChanges } from "../utils/loans/loanOutChanges.ts";
+import { registerHooks } from "node:module";
+
+const root = new URL("../", import.meta.url);
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return nextResolve(new URL(`${specifier.slice(2)}.ts`, root).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { loanOutChanges } = await import("../utils/loans/loanOutChanges.ts");
 
 const accounts = [
   { id: "bpi", name: "BPI", type: "debit" },
@@ -41,12 +52,17 @@ const checkOverdrawn = (changes) => findOverdraft({ accounts, transactions: over
 assert.equal(checkOverdrawn([{ accountId: "bpi", amount: 30 }]), undefined, "an overdrawn account can still be topped up");
 assert.deepEqual(checkOverdrawn([{ accountId: "bpi", amount: -20 }]), { account: accounts[0], shortfall: 100 });
 
-assert.deepEqual(loanOutChanges({ accountId: null, principal: 5000 }), [], "a loan lent before Recur moves no money");
-assert.deepEqual(loanOutChanges({ accountId: "bpi", principal: 5000 }), [{ accountId: "bpi", amount: -5000 }]);
+assert.deepEqual(loanOutChanges({ accountId: "card", principal: 500 }, "credit"), [{ accountId: "card", amount: 500 }], "a card-funded loan is a charge, stored positive");
+assert.deepEqual(loanOutChanges({ accountId: "bpi", principal: 500 }, "debit"), [{ accountId: "bpi", amount: -500 }]);
+assert.deepEqual(loanOutChanges({ accountId: "cash", principal: 500 }, "cash"), [{ accountId: "cash", amount: -500 }]);
+assert.deepEqual(loanOutChanges({ accountId: "gone", principal: 500 }, undefined), [{ accountId: "gone", amount: -500 }]);
+assert.deepEqual(loanOutChanges({ accountId: null, principal: 500 }, "credit"), [], "no account moves no money, whatever the type");
+assert.deepEqual(loanOutChanges({ accountId: null, principal: 5000 }, undefined), [], "a loan lent before Recur moves no money");
+assert.deepEqual(loanOutChanges({ accountId: "bpi", principal: 5000 }, "debit"), [{ accountId: "bpi", amount: -5000 }]);
 
 const withLoanOut = [...transactions, txn("lo", "bpi", -300, { kind: "loan_out", loanId: "L" })];
 assert.equal(
-  findOverdraft({ accounts, transactions: withLoanOut, changes: loanOutChanges({ accountId: null, principal: 5000 }) }),
+  findOverdraft({ accounts, transactions: withLoanOut, changes: loanOutChanges({ accountId: null, principal: 5000 }, undefined) }),
   undefined,
   "saving an existing loan never overdraws, even at ₱0",
 );
@@ -56,7 +72,7 @@ assert.equal(
   "marking a loan as lent before Recur refunds its loan_out",
 );
 assert.deepEqual(
-  check(loanOutChanges({ accountId: "bpi", principal: 500 })),
+  check(loanOutChanges({ accountId: "bpi", principal: 500 }, "debit")),
   { account: accounts[0], shortfall: 200 },
   "unmarking debits the picked account and is overdraft-checked",
 );

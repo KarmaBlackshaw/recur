@@ -36,7 +36,9 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
       recurrence  TEXT NOT NULL,
       status      TEXT NOT NULL DEFAULT 'unpaid',
       notes       TEXT,
-      createdAt   TEXT NOT NULL
+      createdAt   TEXT NOT NULL,
+      split_group_id TEXT,
+      reverted_at TEXT
     );
   `);
   await db.execAsync(`
@@ -198,6 +200,15 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!expenseStartCols.some((c) => c.name === "start_year")) {
     await db.execAsync("ALTER TABLE expenses ADD COLUMN start_year INTEGER");
     await db.execAsync("ALTER TABLE expenses ADD COLUMN start_month INTEGER");
+  }
+
+  // Migration: add split_group_id / reverted_at to expenses (split-expense grouping + revert).
+  const expenseSplitCols = await db.getAllAsync<{ name: string }>("PRAGMA table_info(expenses)");
+  if (!expenseSplitCols.some((c) => c.name === "split_group_id")) {
+    await db.execAsync("ALTER TABLE expenses ADD COLUMN split_group_id TEXT");
+  }
+  if (!expenseSplitCols.some((c) => c.name === "reverted_at")) {
+    await db.execAsync("ALTER TABLE expenses ADD COLUMN reverted_at TEXT");
   }
 
   // Migration: add last_used_at to categories (recency-based picker sort).
@@ -372,7 +383,8 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
       interest_type  TEXT NOT NULL,
       interest_value REAL,
       note           TEXT,
-      created_at     TEXT NOT NULL
+      created_at     TEXT NOT NULL,
+      split_group_id TEXT
     );
   `);
   const loanCols = await db.getAllAsync<{ name: string; notnull: number }>("PRAGMA table_info(loans)");
@@ -402,6 +414,9 @@ async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   }
   if (!loanCols.some((c) => c.name === "photos")) {
     await db.execAsync("ALTER TABLE loans ADD COLUMN photos TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!loanCols.some((c) => c.name === "split_group_id")) {
+    await db.execAsync("ALTER TABLE loans ADD COLUMN split_group_id TEXT");
   }
   await db.execAsync(`
     CREATE TABLE IF NOT EXISTS transfer_templates (

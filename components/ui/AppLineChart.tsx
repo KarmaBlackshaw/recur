@@ -2,10 +2,10 @@ import React, { useRef } from "react";
 import { View, type AccessibilityActionEvent, type GestureResponderEvent } from "react-native";
 import Svg, { Circle, G, Line, Path, Text as SvgText } from "react-native-svg";
 import { colors } from "@/constants/theme";
-import { layoutLine, lineSlotAt, type TLinePoint } from "@/utils/charts/layoutLine";
+import { layoutLine, lineSlotAt, placeEndLabel, placeTick } from "@/utils/charts/layoutLine";
 
 const INSET = 8;
-const TOP_GUTTER = 12;
+const TOP_GUTTER = 14;
 const TICK_ROW = 16;
 const STROKE_WIDTH = 2;
 const AREA_OPACITY = 0.18;
@@ -27,34 +27,13 @@ interface AppLineChartProps {
   lineColor: string;
   aboveColor: string;
   belowColor: string;
+  baseline?: number;
   ticks?: (string | undefined)[];
   endLabel?: string;
   selectedIndex?: number;
   onSelect: (index: number | undefined) => void;
   accessibilityLabel?: string;
   testID?: string;
-}
-
-interface TEndLabel {
-  x: number;
-  y: number;
-  anchor: "start" | "end";
-}
-
-function placeEndLabel(text: string, points: TLinePoint[], width: number, height: number): TEndLabel {
-  const last = points[points.length - 1];
-  const previous = points[points.length - 2];
-  const textWidth = text.length * LABEL_FONT_SIZE * 0.6;
-  if (last.x + LABEL_GAP + textWidth <= width) {
-    return { x: last.x + LABEL_GAP, y: last.y + LABEL_FONT_SIZE / 3, anchor: "start" };
-  }
-  const aboveY = last.y - LABEL_GAP;
-  const belowY = last.y + LABEL_GAP + LABEL_FONT_SIZE * 0.8;
-  const fitsAbove = aboveY - LABEL_FONT_SIZE >= -TOP_GUTTER;
-  const fitsBelow = belowY <= height;
-  const lineComesFromAbove = previous != null && previous.y < last.y;
-  const isBelow = fitsBelow && (lineComesFromAbove || !fitsAbove);
-  return { x: last.x, y: isBelow ? belowY : aboveY, anchor: "end" };
 }
 
 export function AppLineChart({
@@ -65,6 +44,7 @@ export function AppLineChart({
   lineColor,
   aboveColor,
   belowColor,
+  baseline = 0,
   ticks,
   endLabel,
   selectedIndex,
@@ -78,14 +58,18 @@ export function AppLineChart({
     width,
     height,
     inset: INSET,
+    baseline,
   });
   const touch = useRef({ startX: 0, startPageX: 0, isDragging: false });
   const totalHeight = TOP_GUTTER + height + TICK_ROW;
   const lastIndex = values.length - 1;
   const last = points[lastIndex];
   const selected = selectedIndex == null ? undefined : points[selectedIndex];
-  const toneOf = (value: number) => (value > 0 ? aboveColor : value < 0 ? belowColor : lineColor);
-  const label = endLabel && last ? placeEndLabel(endLabel, points, width, height) : undefined;
+  const toneOf = (value: number) => (value > baseline ? aboveColor : value < baseline ? belowColor : lineColor);
+  const label =
+    endLabel && last
+      ? placeEndLabel({ text: endLabel, points, width, height, topGutter: TOP_GUTTER, fontSize: LABEL_FONT_SIZE, gap: LABEL_GAP })
+      : undefined;
 
   function indexAt(x: number): number {
     return Math.min(lineSlotAt(x, slots, width, INSET), lastIndex);
@@ -162,21 +146,25 @@ export function AppLineChart({
               {endLabel}
             </SvgText>
           ) : null}
-          {ticks?.map((tick, index) =>
-            tick ? (
+          {ticks?.map((tick, index) => {
+            if (!tick) {
+              return null;
+            }
+            const tickPos = placeTick({ text: tick, x: slotXs[index], width, fontSize: TICK_FONT_SIZE });
+            return (
               <SvgText
                 key={index}
-                x={slotXs[index]}
+                x={tickPos.x}
                 y={height + 12}
-                textAnchor="middle"
+                textAnchor={tickPos.anchor}
                 fontSize={TICK_FONT_SIZE}
                 fontFamily={TICK_FONT}
                 fill={colors.textSecondary}
               >
                 {tick}
               </SvgText>
-            ) : null
-          )}
+            );
+          })}
         </G>
       </Svg>
       <View

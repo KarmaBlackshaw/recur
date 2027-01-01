@@ -148,7 +148,8 @@ hand-build another.
   bill that isn't due that month, and the card's own signal color on tinted heroes.
 
 ### Hero Card (`components/ui/AppHeroCard.tsx`)
-The tinted card behind Activity's, the Loans tab's, a borrower's and a loan's hero, and Stats' Net so far totals:
+The tinted card behind Activity's, the Loans tab's, a borrower's and a loan's hero, Stats' Net so far totals, and the
+net worth history page's point card:
 overline, Hero Amount, then the screen's own lines under it. Never hand-build another tint map.
 
 - One tone sets both the 10% tint with its 20% border and the amount color: Indigo or Periwinkle with a Periwinkle
@@ -156,7 +157,9 @@ overline, Hero Amount, then the screen's own lines under it. Never hand-build an
 - A negative total turns Coral and keeps the card's tint (Activity's net).
 - A card with several figures and no one total (Stats' Income and Expenses) leaves out the Hero Amount: its own lines
   sit straight under the overline.
-- 20dp padding. A footer row (Activity's Stats row) sits under the body, whose bottom padding drops to 12dp.
+- 20dp padding. A footer row (`AppHeroFooterRow`: Activity's Stats row, and the net worth hero's "Net worth over time"
+  row on Accounts) sits under the body, whose bottom padding drops to 12dp. Accounts' hero keeps its own box (Coral-tinted
+  when negative) and `px-4`, and only shares the row.
 - The screen sets only the card's margins.
 
 ### Activity filters (`components/activity/ActivityFilterPanel.tsx`, `CategoryFilterSheet.tsx`)
@@ -328,10 +331,15 @@ hue; labels stack so they never touch, and long names truncate. Smaller slices r
 would bundle at the top of the ring. Row tiles stay neutral with a glyph. Amounts and labels stay in Ink
 and Secondary Graphite.
 
+A centred "Savings rate 34%" line (`components/stats/SavingsRateLine.tsx`) sits between the underline tabs and the
+list, the same on Income and Expenses and for Month and Year. "Savings rate" is in `meta`; the value is Mint above
+zero, Periwinkle below (U+2212 minus: "−12%") and Ink at "0%". It is left out when the period has no income.
+
 Net so far view (`components/stats/StatsTrendView.tsx`, `AppLineChart`): the underline tabs give way to a Periwinkle
 Hero Card (the Loans tab's "Owed to you" look) holding an overline readout, "By Oct 12 · ahead ₱X" ("behind" below
-zero, "even" at it), and a legend of two figures, each with an 8dp dot: Income in Mint, Expenses in Periwinkle, both
-running totals to the readout's day. The chart sits under the card, outside it. The line is the running net,
+zero, "even" at it), and a legend of three figures: Income and Expenses, each with an 8dp dot (Mint, Periwinkle), both
+running totals to the readout's day, then "Savings rate" with no dot. It follows the readout like the others, uses
+the donut view's value tones (below), and is left out while the running income is zero. The chart sits under the card, outside it. The line is the running net,
 income so far minus expenses so far, per day for a month and per month for a year. It starts at the period's first
 day and stops at today, so a current period leaves the rest of the plot empty. The line is Ink at 2dp; the area
 between it and zero is Mint (18%) above and Periwinkle below, split exactly where the line crosses. Zero is a Muted
@@ -342,6 +350,36 @@ Muted crosshair and a 4.5dp dot (Mint ahead, Periwinkle behind, ringed in the pa
 readout and legend follow it; tapping it again goes back to today. Under the chart, each day or month so far with
 activity is an `AppListRow`, newest first: spent as the amount, received as a Mint `+` caption. Tapping one selects
 its point and scrolls back to the chart.
+
+### Net worth history (`app/net-worth.tsx`)
+A pushed page, not a tab. The Accounts net worth hero ends with a hairline-separated 44dp "Net worth over time" row
+(Secondary Graphite `trending-up` glyph, Ink label, Muted chevron; the row stays when amounts are hidden) that opens
+it. It opens in the same hidden or shown state Accounts has, and its own eye toggle (the Accounts one) changes only the
+page. Header: back chevron, 22px `title` "Net worth", eye toggle; no tab bar or FAB. Range tabs (`AppTabs`): "6 months"
+(default), "12 months", "All".
+
+A neutral Hero Card (`components/netWorth/NetWorthPointHero.tsx`) shows one point: overline "Net worth today" or
+"Net worth · end of Aug 2026", the signed Hero Amount (Coral when negative), a change line "+₱42,376.12 since Jul 31"
+(Mint above zero, Periwinkle below, Secondary Graphite at zero; the year only when the window starts in an earlier
+year; no line on the window's first month or while amounts are hidden), then the Assets / Lent (only while someone owes
+you) / Owed row under a hairline.
+
+The chart (`AppLineChart`) is scaled from the window's first month, not ₱0: Ink line at 2dp, area Mint above that first
+value and Periwinkle below, the end label the signed change over the window. Tick labels are month initials; on "All"
+a January shows its year and Apr/Jul/Oct their initial, and very long histories keep only some Januaries
+(`utils/netWorth/netWorthTicks.ts`). Tapping or dragging drops the Muted crosshair and a dot (Mint above the first
+value, Periwinkle below) and the card follows; tapping it again goes back to today.
+
+Under the chart, one `AppListRow` per month, newest first (`calendar` glyph, "August 2026", a "Today" meta on the
+latest, the net worth as the amount in Coral when negative, the change from the month before as the caption in Mint or
+Periwinkle, "First month" in Muted on the first recorded month). Tapping a row selects its point and scrolls back to
+the chart.
+
+One point so far (history began this month): the hero and the `trending-up` empty state "One month so far" with
+"Recur has records from <month year> only. The line starts when <month> ends.", no tabs.
+
+Hidden: every figure reads "₱••••••", and the change line, row captions and end label are dropped; the line, ticks and
+crosshair stay. It hides again when the app leaves the foreground.
 
 ### Home-screen widget (Android)
 "Quick add", a 4x1 row of Expense, Income, Transfer and Loan that opens each add form (`modules/quick-add-widget`).
@@ -375,11 +413,11 @@ is one. Loading: `LoadingState` for whole screens only; lists never flash a spin
 - Home Overdue also lists unpaid dues and card bills from the last 3 months; their caption keeps counting "N days late".
 - The Accounts tab keeps archived accounts in a collapsed "Archived" band under the grid: compact cards at 60%
   opacity, captioned "Archived". The net worth hero breaks down into Assets, Lent (only while someone owes you)
-  and Owed under a hairline. The header's layers toggle (saved, carried in backups) groups active accounts into a
+  and Owed under a hairline, and ends in a "Net worth over time" row that opens the history page. The header's layers toggle (saved, carried in backups) groups active accounts into a
   band per bank, in account order, with accounts that have no bank last under "Other". Before it, an eye toggle
   shows the tab's amounts: the hero and every card read "₱••••••" (and "••% used") until it's tapped, and hide
   again whenever another tab is picked or the app leaves the foreground. Opening an account and coming back keeps
-  them shown.
+  them shown. The history page opens in the state the tab has.
 - Activity's hero shows only its overline and the period's total, above the Stats row: no breakdown under the
   total for any type. Stats carries the detail. The one exception is Paid: its total counts every fee in the period
   (transfer fees included, which the list doesn't show), so while there are any it reads "Incl. ₱X fees" under it.

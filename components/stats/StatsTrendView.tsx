@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { FlatList, View } from "react-native";
 import type { ActivityEntry } from "@/components/DayGroupedExpenseList";
 import { EmptyState } from "@/components/EmptyState";
+import { savingsRateClassName } from "@/components/stats/SavingsRateLine";
 import { AppHeroCard } from "@/components/ui/AppHeroCard";
 import { AppLineChart } from "@/components/ui/AppLineChart";
 import { AppListRow } from "@/components/ui/AppListRow";
@@ -13,6 +14,7 @@ import { bucketLabel } from "@/utils/stats/bucketLabel";
 import { bucketTicks } from "@/utils/stats/bucketTicks";
 import { netReadout, signedNet } from "@/utils/stats/netReadout";
 import { runningNet } from "@/utils/stats/runningNet";
+import { formatSavingsRate, savingsRate } from "@/utils/stats/savingsRate";
 import type { Period } from "@/types";
 
 const LINE_PLOT_HEIGHT = 140;
@@ -21,15 +23,36 @@ interface TTrendRow extends TFlowBucket {
   index: number;
 }
 
-function LegendFigure({ label, color, amount, testID }: { label: string; color: string; amount: number; testID: string }) {
+function LegendFigure({
+  label,
+  value,
+  color,
+  valueClassName,
+  className = "flex-1",
+  testID,
+}: {
+  label: string;
+  value: string;
+  color?: string;
+  valueClassName?: string;
+  className?: string;
+  testID: string;
+}) {
   return (
-    <View className="flex-1">
+    <View className={className}>
       <View className="flex-row items-center gap-1.5">
-        <View className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+        {color ? <View className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} /> : null}
         <AppText variant="meta">{label}</AppText>
       </View>
-      <AppText variant="amount" testID={testID} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-        {formatAmount(amount)}
+      <AppText
+        variant="amount"
+        className={valueClassName}
+        testID={testID}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}
+      >
+        {value}
       </AppText>
     </View>
   );
@@ -59,6 +82,7 @@ export function StatsTrendView({ entries, year, month, period, periodLabel }: {
     .reverse();
   const last = points[points.length - 1];
   const selected = (selectedIndex == null ? undefined : points[selectedIndex]) ?? last;
+  const rate = selected == null ? null : savingsRate({ income: selected.income, spending: selected.expenses });
 
   function onSelect(index: number | undefined) {
     setSelection(index == null ? undefined : { scope, index });
@@ -97,13 +121,27 @@ export function StatsTrendView({ entries, year, month, period, periodLabel }: {
           <View className="pt-3 pb-2">
             <AppHeroCard overline={netReadout(selected, period)} tone="secondary" className="mx-5" testID="stats-trend-totals">
               <View className="flex-row gap-4 mt-2">
-                <LegendFigure label="Income" color={colors.paid} amount={selected.income} testID="stats-trend-income" />
+                <LegendFigure
+                  label="Income"
+                  color={colors.paid}
+                  value={formatAmount(selected.income)}
+                  testID="stats-trend-income"
+                />
                 <LegendFigure
                   label="Expenses"
                   color={colors.secondary}
-                  amount={selected.expenses}
+                  value={formatAmount(selected.expenses)}
                   testID="stats-trend-expenses"
                 />
+                {rate != null && (
+                  <LegendFigure
+                    label="Savings rate"
+                    value={formatSavingsRate(rate)}
+                    valueClassName={savingsRateClassName(rate)}
+                    className="shrink-0"
+                    testID="stats-trend-savings-rate"
+                  />
+                )}
               </View>
             </AppHeroCard>
             <View className="mx-5 mt-3" onLayout={({ nativeEvent: { layout } }) => setChartWidth(layout.width)}>

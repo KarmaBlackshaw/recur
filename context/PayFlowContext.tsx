@@ -1,18 +1,32 @@
-import React, { createContext, useContext, useMemo, useRef } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
 import dayjs from "dayjs";
+import { useNavigationContainerRef } from "expo-router";
 import { PayConfirmSheet, type PayConfirmSheetRef } from "@/components/PayConfirmSheet";
-import { PaySheet, type PayConfirmation, type PaySheetRef, type PayTarget } from "@/components/PaySheet";
+import { PaySheet, type PayConfirmation, type PayDraft, type PaySheetRef, type PayTarget } from "@/components/PaySheet";
 import { AppButton } from "@/components/ui/AppButton";
+import type { SheetFooter } from "@/components/ui/AppBottomSheet";
 import { useAccounts } from "@/context/AccountContext";
 import { useExpenses, type UndoMonth } from "@/context/ExpenseContext";
 import { useSnackbar } from "@/context/SnackbarContext";
+import { useTransferIn } from "@/context/TransferInContext";
 import { expenseTitle } from "@/utils/expenseHelpers";
 import { BillPaymentError } from "@/utils/expenses/BillPaymentError";
 import { openExpense } from "@/utils/expenses/openExpense";
 import { successHaptic } from "@/utils/haptics";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { canRestorePayConfirm } from "@/utils/expenses/canRestorePayConfirm";
+import {
+  NO_SHEET_TRANSFER_IN,
+  sheetTransferInAfter,
+  type TSheetTransferIn,
+  type TSheetTransferInEvent,
+} from "@/utils/expenses/sheetTransferIn";
+import { useMemoizedFn } from "@/utils/useMemoizedFn";
+import { focusedRouteKeys } from "@/utils/navigation/focusedRouteKeys";
+import { parkedDraftStep } from "@/utils/navigation/parkedDraftStep";
+import { returnToOrigin } from "@/utils/navigation/returnToOrigin";
 import { formatAmount } from "@/utils/formatAmount";
 import { round } from "@/utils/round";
 import type { AccountTransaction, Expense } from "@/types";
@@ -32,6 +46,10 @@ interface PayFlowValue {
   revertPayment: (expense: Expense, payment: AccountTransaction) => Promise<void>;
 }
 
+type TParkedDraft =
+  | { sheet: "pay"; draft: PayDraft; origin: string[] }
+  | { sheet: "confirm"; target: PayTarget; origin: string[] };
+
 const PayFlowContext = createContext<PayFlowValue | null>(null);
 
 function cycleSuffix(year: number, month: number): string {
@@ -42,7 +60,10 @@ function cycleSuffix(year: number, month: number): string {
 export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   const paySheetRef = useRef<PaySheetRef>(null);
   const payConfirmRef = useRef<PayConfirmSheetRef>(null);
+  const [parked, setParked] = useState<TParkedDraft | null>(null);
+  const navigation = useNavigationContainerRef();
   const {
+    expenses,
     getBillProgress,
     getMonthStatus,
     payMonth,
@@ -53,6 +74,68 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   } = useExpenses();
   const { getPayments } = useAccounts();
   const snackbar = useSnackbar();
+  const transferInCtx = useTransferIn();
+  const [sheetIds, setSheetIds] = useState<TSheetTransferIn>(NO_SHEET_TRANSFER_IN);
+  const sheetIdsRef = useRef<TSheetTransferIn>(NO_SHEET_TRANSFER_IN);
+
+  // The only writer of the per-sheet request ids; the reducer decides which requests to forget.
+  function applySheetEvent(event: TSheetTransferInEvent): void {
+    const { next, forget } = sheetTransferInAfter(sheetIdsRef.current, event);
+    sheetIdsRef.current = next;
+    setSheetIds(next);
+    forget.forEach((id) => transferInCtx.forget(id));
+  }
+
+  const restorePayConfirm = useMemoizedFn(async (target: PayTarget): Promise<void> => {
+    const fresh = expenses.find(({ id }) => id === target.expense.id);
+    if (!fresh) {
+      applySheetEvent({ type: "drop" });
+      return;
+    }
+    const { year, month } = target;
+    if (
+      !canRestorePayConfirm({
+        isPaid: getMonthStatus(fresh.id, year, month) === "paid",
+        bill: getBillProgress(fresh, year, month).bill,
+      })
+    ) {
+      applySheetEvent({ type: "drop" });
+      return;
+    }
+    await askToPay({ ...target, expense: fresh });
+  });
+
+  useEffect(() => {
+    if (parked == null) {
+      return;
+    }
+    let hasLeft = false;
+    let isDone = false;
+    const check = () => {
+      if (isDone) {
+        return;
+      }
+      const step = parkedDraftStep(returnToOrigin(navigation.getRootState(), parked.origin), hasLeft);
+      hasLeft = step.hasLeft;
+      if (step.action === "restore") {
+        isDone = true;
+        setParked(null);
+        if (parked.sheet === "pay") {
+          paySheetRef.current?.restore(parked.draft);
+        } else if (parked.sheet === "confirm") {
+          restorePayConfirm(parked.target);
+        }
+        return;
+      }
+      if (step.action === "drop") {
+        isDone = true;
+        setParked(null);
+        applySheetEvent({ type: "drop" });
+      }
+    };
+    check();
+    return navigation.addListener("state", check);
+  }, [parked]);
 
   async function run(action: string, message: string, write: () => Promise<UndoMonth>) {
     try {
@@ -73,15 +156,47 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     return run(`mark ${title} ${verb}`, `${title}${cycleSuffix(year, month)} marked ${verb}`, write);
   }
 
-  async function payOrAsk(target: PayTarget): Promise<void> {
+  function presentPaySheet(target: PayTarget, footer?: SheetFooter): void {
+    setParked(null);
+    applySheetEvent({ type: "present" });
+    paySheetRef.current?.present(target, footer);
+  }
+
+  function transferInFromPaySheet(draft: PayDraft, overdraft: OverdraftError, sourceId: string): void {
+    setParked({ sheet: "pay", draft, origin: focusedRouteKeys(navigation.getRootState()) });
+    const id = transferInCtx.start(overdraft, sourceId);
+    applySheetEvent({ type: "start", sheet: "pay", id });
+  }
+
+  function transferInFromPayConfirm(target: PayTarget, overdraft: OverdraftError, sourceId: string): void {
+    setParked({ sheet: "confirm", target, origin: focusedRouteKeys(navigation.getRootState()) });
+    // Forget the restored sheet's pending request first: `start` would reuse its id for the same ask, and the
+    // askSettled that captured that id would then wipe it. The PaySheet needs no drop: payDismissed runs first.
+    applySheetEvent({ type: "drop" });
+    const id = transferInCtx.start(overdraft, sourceId);
+    applySheetEvent({ type: "start", sheet: "confirm", id });
+  }
+
+  async function askToPay(target: PayTarget): Promise<void> {
     const { expense, year, month } = target;
-    if (getBillProgress(expense, year, month).bill == null) {
-      paySheetRef.current?.present(target);
-      return;
-    }
-    if (await payConfirmRef.current?.ask(target)) {
+    // Read before the await: ask() settles after a Transfer in pressed from the sheet has started a new request.
+    const captured = sheetIdsRef.current.confirm;
+    const isConfirmed = await payConfirmRef.current?.ask(target);
+    applySheetEvent({ type: "askSettled", captured });
+    if (isConfirmed) {
       await mark(expense, year, month, "paid", () => payMonth(expense.id, year, month));
     }
+  }
+
+  async function payOrAsk(target: PayTarget): Promise<void> {
+    setParked(null);
+    applySheetEvent({ type: "present" });
+    const { expense, year, month } = target;
+    if (getBillProgress(expense, year, month).bill == null) {
+      presentPaySheet(target);
+      return;
+    }
+    await askToPay(target);
   }
 
   function unpay(expense: Expense, year: number, month: number): Promise<void> {
@@ -141,7 +256,7 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
 
   function openBillSheet(target: PayTarget) {
     const { expense, year, month } = target;
-    paySheetRef.current?.present(target, (dismiss) => (
+    presentPaySheet(target, (dismiss) => (
       <AppButton
         label="Details"
         variant="tonal"
@@ -157,13 +272,13 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
     () => ({
       pay: (expense, year, month) => payOrAsk({ expense, year, month }),
       unpay,
-      openPaySheet: (expense, year, month) => paySheetRef.current?.present({ expense, year, month }),
+      openPaySheet: (expense, year, month) => presentPaySheet({ expense, year, month }),
       openBillSheet: (expense, year, month) => openBillSheet({ expense, year, month }),
       openPaymentSheet: (expense, { id, cycleYear, cycleMonth }) => {
         if (cycleYear == null || cycleMonth == null) {
           return;
         }
-        paySheetRef.current?.present({ expense, year: cycleYear, month: cycleMonth, paymentId: id });
+        presentPaySheet({ expense, year: cycleYear, month: cycleMonth, paymentId: id });
       },
       revertPayment,
     }),
@@ -194,8 +309,14 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
   return (
     <PayFlowContext.Provider value={value}>
       {children}
-      <PaySheet ref={paySheetRef} onConfirm={confirm} />
-      <PayConfirmSheet ref={payConfirmRef} />
+      <PaySheet
+        ref={paySheetRef}
+        onConfirm={confirm}
+        onTransferIn={transferInFromPaySheet}
+        onDismiss={() => applySheetEvent({ type: "payDismissed" })}
+        transferInId={sheetIds.pay}
+      />
+      <PayConfirmSheet ref={payConfirmRef} onTransferIn={transferInFromPayConfirm} transferInId={sheetIds.confirm} />
     </PayFlowContext.Provider>
   );
 }

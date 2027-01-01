@@ -1,6 +1,6 @@
 // components/ui/AppBottomSheet.tsx
 import React, { forwardRef, useCallback, useEffect, useRef, useState } from "react";
-import { View, TouchableOpacity, Keyboard, BackHandler } from "react-native";
+import { View, TouchableOpacity, Keyboard, BackHandler, Platform, useWindowDimensions } from "react-native";
 import {
   BottomSheetModal,
   BottomSheetScrollView,
@@ -8,10 +8,12 @@ import {
   BottomSheetBackdrop,
   type BottomSheetBackdropProps,
   type BottomSheetModalProps,
+  type BottomSheetScrollViewMethods,
 } from "@gorhom/bottom-sheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/components/ui/AppText";
+import { FormRevealScope, useFormRevealScope } from "@/components/ui/AppFormScrollView";
 import { colors } from "@/constants/theme";
 
 export interface AppBottomSheetRef {
@@ -44,6 +46,18 @@ export const AppBottomSheet = forwardRef<AppBottomSheetRef, Props>(function AppB
   const afterDismissRef = useRef<(() => void) | null>(null);
   const [isPresented, setIsPresented] = useState(false);
   const { top, bottom } = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const scrollRef = useRef<BottomSheetScrollViewMethods>(null);
+  // With the keyboard up gorhom clamps a tall sheet at position 0, so its lower part sits under the keyboard while the
+  // scroll frame keeps its height: the visible area ends at the keyboard's top, not at the frame's bottom.
+  const viewportBottom = useCallback(
+    (done: (windowY: number) => void) => {
+      const keyboardTop = Platform.OS === "web" ? undefined : Keyboard.metrics()?.screenY;
+      done(keyboardTop ?? height - bottom);
+    },
+    [height, bottom]
+  );
+  const { reveal, trackOffset } = useFormRevealScope({ scrollRef, viewportBottom });
 
   const runAfterDismiss = useCallback(() => {
     const afterDismiss = afterDismissRef.current;
@@ -141,10 +155,17 @@ export const AppBottomSheet = forwardRef<AppBottomSheetRef, Props>(function AppB
       {...sheetProps}
     >
       {scrollable ? (
-        <BottomSheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: bottom }}>
-          {header}
-          {children}
-        </BottomSheetScrollView>
+        <FormRevealScope value={reveal}>
+          <BottomSheetScrollView
+            ref={scrollRef}
+            onScroll={(e) => trackOffset(e.nativeEvent.contentOffset.y)}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: bottom }}
+          >
+            {header}
+            {children}
+          </BottomSheetScrollView>
+        </FormRevealScope>
       ) : (
         <BottomSheetView className="flex-1" style={{ paddingBottom: bottom }}>
           {header}

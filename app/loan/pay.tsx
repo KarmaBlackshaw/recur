@@ -16,10 +16,12 @@ import { AppFormHeader } from "@/components/ui/AppFormHeader";
 import { AppFormScrollView } from "@/components/ui/AppFormScrollView";
 import { AppSelectField } from "@/components/ui/AppSelectField";
 import { LoadingState } from "@/components/ui/LoadingState";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { LoanSplitPreview } from "@/components/loans/LoanSplitPreview";
 import { PaymentCallout } from "@/components/loans/PaymentCallout";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
+import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { useLoans } from "@/context/LoanContext";
 import { useAccounts } from "@/context/AccountContext";
@@ -147,6 +149,16 @@ function PaymentForm({ choices, payment }: FormProps) {
     }
     return overdraftError(plan.changes, (t) => plan.replacedIds.includes(t.id));
   }
+
+  // watch, not getValues, so the callout re-renders when the amount, account or date changes. The edit's old
+  // account, the Overpayment income's account and every income the edit also deletes are part of the overdraft.
+  const plan = planFor(watch());
+  const excessAccountId = plan != null && plan.excess.kind !== "none" ? plan.excess.excess.accountId : undefined;
+  const overdraft = overdraftOf(plan);
+  const flow = useTransferInFlow(
+    [watch("accountId"), payment?.accountId, excessAccountId, ...(plan?.alsoDeleted.map((t) => t.accountId) ?? [])],
+    overdraft?.account.id,
+  );
 
   function validateAmount(value: string, values: FormValues) {
     const parsed = parseFloat(value);
@@ -280,10 +292,6 @@ function PaymentForm({ choices, payment }: FormProps) {
           name="amount"
           rules={{ validate: validateAmount }}
           render={({ field: { value, onChange, onBlur }, fieldState }) => {
-            // watch, not getValues, so the notice re-renders when the account or date is picked.
-            const values: FormValues = { amount: value, accountId: watch("accountId"), paidAt: watch("paidAt") };
-            const plan = planFor(values);
-            const overdraft = overdraftOf(plan);
             const notices = plan
               ? paymentEditNotices({ plan, borrower: choices[0].borrower, accountNameOf: nameOf })
               : [];
@@ -299,13 +307,19 @@ function PaymentForm({ choices, payment }: FormProps) {
                   onChangeText={onChange}
                   onBlur={onBlur}
                   placeholder="0.00"
-                  error={
-                    fieldState.isTouched || overdraft || (split.unplaced > 0 && excess === 0)
-                      ? fieldState.error?.message
-                      : undefined
-                  }
+                  error={overdraftFieldError({
+                    fieldError: fieldState.error?.message,
+                    overdraftMessage: overdraft?.message,
+                    isShown: fieldState.isTouched || overdraft != null || (split.unplaced > 0 && excess === 0),
+                  })}
                 />
-                <TransferInButton fieldError={fieldState.error?.message} overdraft={overdraft} />
+                <ShortfallCallout
+                  fieldError={fieldState.error?.message}
+                  overdraft={overdraft}
+                  surface="receive"
+                  receipt={flow.receipt}
+                  onPress={(o, sourceId) => flow.transferIn(o, sourceId)}
+                />
                 {isNoticeShown && (
                   <View className="gap-1">
                     {notices.map(({ tone, title, subtitle }, i) => (

@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
-import { findOverdraft } from "../utils/accounts/findOverdraft.ts";
-import { loanOutChanges } from "../utils/loans/loanOutChanges.ts";
+import { registerHooks } from "node:module";
+
+const root = new URL("../", import.meta.url);
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return nextResolve(new URL(`${specifier.slice(2)}.ts`, root).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { findOverdraft } = await import("../utils/accounts/findOverdraft.ts");
+const { OverdraftError } = await import("../utils/accounts/OverdraftError.ts");
+const { loanOutChanges } = await import("../utils/loans/loanOutChanges.ts");
 
 const accounts = [
   { id: "bpi", name: "BPI", type: "debit" },
@@ -60,5 +72,9 @@ assert.deepEqual(
   { account: accounts[0], shortfall: 200 },
   "unmarking debits the picked account and is overdraft-checked",
 );
+
+const err = new OverdraftError({ account: accounts[0], shortfall: 500, available: 0 });
+assert.equal(err.message, "Not enough in BPI, ₱500.00 short.");
+assert.equal(err.available, 0);
 
 console.log("overdraft-check passed");

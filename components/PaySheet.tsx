@@ -1,4 +1,4 @@
-import React, { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { View } from "react-native";
 import { Controller } from "react-hook-form";
 import { useAppForm } from "@/utils/useAppForm";
@@ -11,6 +11,7 @@ import { AppSelectField } from "@/components/ui/AppSelectField";
 import { AppText } from "@/components/ui/AppText";
 import { AppTextInput } from "@/components/ui/AppTextInput";
 import { AccountPickerSheet, type AccountPickerSheetRef } from "@/components/AccountPickerSheet";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { useAccounts } from "@/context/AccountContext";
 import { useExpenses } from "@/context/ExpenseContext";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
@@ -19,7 +20,13 @@ import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { expenseTitle } from "@/utils/expenseHelpers";
 import { billProgress, canPayPart } from "@/utils/expenses/billProgress";
 import { formatAmount } from "@/utils/formatAmount";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
+import { payBalanceChanges } from "@/utils/accounts/payBalanceChanges";
+import { paySheetHint } from "@/utils/expenses/paySheetHint";
+import { resolvePayPaymentId } from "@/utils/expenses/resolvePayPaymentId";
+import type { OverdraftError } from "@/utils/accounts/OverdraftError";
+import { useTransferInReceipt } from "@/utils/accounts/useTransferInFlow";
 import type { Expense } from "@/types";
 
 export interface PayTarget {
@@ -36,18 +43,28 @@ export interface PayConfirmation {
   mode: "settle" | "part" | "edit";
 }
 
+export interface PayFormValues {
+  amount: string;
+  paidAt: string;
+  accountId: string;
+}
+
+export interface PayDraft {
+  target: PayTarget;
+  footer?: SheetFooter;
+  values: PayFormValues;
+}
+
 export interface PaySheetRef {
   present: (target: PayTarget, footer?: SheetFooter) => void;
+  restore: (draft: PayDraft) => void;
 }
 
 interface Props {
   onConfirm: (target: PayTarget, payment: PayConfirmation) => Promise<void>;
-}
-
-interface PayFormValues {
-  amount: string;
-  paidAt: string;
-  accountId: string;
+  onTransferIn: (draft: PayDraft, overdraft: OverdraftError, sourceId: string) => void;
+  onDismiss?: () => void;
+  transferInId?: string | null;
 }
 
 // How far back to look for a variable bill's last amount to prefill.
@@ -55,19 +72,25 @@ const AMOUNT_LOOKBACK_MONTHS = 12;
 // No fixed snap points: the sheet sizes to the form.
 const CONTENT_HEIGHT_SNAP: string[] = [];
 
-export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onConfirm }, ref) {
+export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
+  { onConfirm, onTransferIn, onDismiss, transferInId },
+  ref
+) {
   const sheetRef = useRef<AppBottomSheetRef>(null);
   const accountSheetRef = useRef<AccountPickerSheetRef>(null);
   const [target, setTarget] = useState<PayTarget | null>(null);
   const [footer, setFooter] = useState<SheetFooter>();
-  const { getBillProgress, getDisplayAmount, getMonthAmount, getMonthPaidAt, getMonthStatus } = useExpenses();
-  const { nameOf, activeAccounts, getPayments } = useAccounts();
+  const [isOpen, setIsOpen] = useState(false);
+  const { expenses, getBillProgress, getDisplayAmount, getMonthAmount, getMonthPaidAt, getMonthStatus } = useExpenses();
+  const { nameOf, activeAccounts, getBalance, getPayments, transactions, overdraftError } = useAccounts();
   const {
     control,
     handleSubmit,
     reset,
     watch,
     setValue,
+    getValues,
+    trigger,
     formState: { isValid },
   } = useAppForm<PayFormValues>({ mode: "onChange", defaultValues: { amount: "", paidAt: "", accountId: CASH_ACCOUNT_ID } });
 
@@ -82,32 +105,62 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
     return null;
   }
 
+  function openSheet(next: PayTarget, nextFooter: SheetFooter | undefined, values: PayFormValues) {
+    reset(values, { keepFieldsRef: true });
+    setTarget(next);
+    // A function given to a state setter runs as an updater, so wrap it.
+    setFooter(() => nextFooter);
+    sheetRef.current?.present();
+  }
+
   useImperativeHandle(ref, () => ({
     present: (next, nextFooter) => {
       const { expense, year, month } = next;
       const isPaid = getMonthStatus(expense.id, year, month) === "paid";
       const payments = getPayments(expense.id, year, month);
-      const editing = payments.find((t) => t.id === next.paymentId) ?? (isPaid ? payments.at(-1) : undefined);
+      const paymentId = resolvePayPaymentId({
+        requestedId: next.paymentId,
+        paymentIds: payments.map((t) => t.id),
+        isPaid,
+      });
+      const editing = payments.find((t) => t.id === paymentId);
       if (editing) {
-        reset({ amount: Math.abs(editing.amount).toFixed(2), paidAt: editing.createdAt, accountId: editing.accountId });
-      } else {
-        const progress = getBillProgress(expense, year, month);
-        const amount = progress.paid > 0 ? progress.left : lastKnownAmount(expense, year, month);
-        // Months paid before pay dates were recorded date by their due date.
-        const paidAt = isPaid
-          ? getMonthPaidAt(expense.id, year, month) ??
-            dayjs(getDueDateForMonth(expense.dueDay, year, month)).endOf("day").toISOString()
-          : new Date().toISOString();
-        reset({
-          amount: amount != null ? amount.toFixed(2) : "",
-          paidAt,
-          accountId: payFromAccountId(expense, activeAccounts),
+        openSheet({ ...next, paymentId: editing.id }, nextFooter, {
+          amount: Math.abs(editing.amount).toFixed(2),
+          paidAt: editing.createdAt,
+          accountId: editing.accountId,
         });
+        return;
       }
-      setTarget({ ...next, paymentId: editing?.id });
-      // A function given to a state setter runs as an updater, so wrap it.
-      setFooter(() => nextFooter);
-      sheetRef.current?.present();
+      const progress = getBillProgress(expense, year, month);
+      const amount = progress.paid > 0 ? progress.left : lastKnownAmount(expense, year, month);
+      // Months paid before pay dates were recorded date by their due date.
+      const paidAt = isPaid
+        ? getMonthPaidAt(expense.id, year, month) ??
+          dayjs(getDueDateForMonth(expense.dueDay, year, month)).endOf("day").toISOString()
+        : new Date().toISOString();
+      openSheet({ ...next, paymentId: undefined }, nextFooter, {
+        amount: amount != null ? amount.toFixed(2) : "",
+        paidAt,
+        accountId: payFromAccountId(expense, activeAccounts),
+      });
+    },
+    restore: (draft) => {
+      const fresh = expenses.find((e) => e.id === draft.target.expense.id);
+      if (!fresh) {
+        return;
+      }
+      const { year, month } = draft.target;
+      const isPaid = getMonthStatus(fresh.id, year, month) === "paid";
+      const paymentIds = getPayments(fresh.id, year, month).map((t) => t.id);
+      if (resolvePayPaymentId({ requestedId: draft.target.paymentId, paymentIds, isPaid }) !== draft.target.paymentId) {
+        return;
+      }
+      const isAccountActive = activeAccounts.some((a) => a.id === draft.values.accountId);
+      openSheet({ ...draft.target, expense: fresh }, draft.footer, {
+        ...draft.values,
+        accountId: isAccountActive ? draft.values.accountId : payFromAccountId(fresh, activeAccounts),
+      });
     },
   }));
 
@@ -126,7 +179,20 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
     });
 
   const accountId = watch("accountId");
-  const parsedAmount = parseFloat(watch("amount"));
+
+  useEffect(() => {
+    if (isOpen && getValues("amount") !== "") {
+      trigger("amount");
+    }
+  }, [isOpen, target, accountId, transactions]);
+
+  function amountOverdraft(value: string, payFrom: string) {
+    const check = payBalanceChanges({ accountId: payFrom, amount: value, paymentId: target?.paymentId });
+    return check && overdraftError(check.changes, check.isReplaced);
+  }
+
+  const rawAmount = watch("amount");
+  const parsedAmount = parseFloat(rawAmount);
   const dueDate = target ? dayjs(getDueDateForMonth(target.expense.dueDay, target.year, target.month)) : null;
   const isPaidAlready = target != null && getMonthStatus(target.expense.id, target.year, target.month) === "paid";
   const isEditingPayment = target?.paymentId != null;
@@ -144,7 +210,15 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
       : null;
   const latestPaidAt =
     target && progress ? getPayments(target.expense.id, target.year, target.month).at(-1)?.createdAt : undefined;
-  const isCoveringBill = progress?.left != null && parsedAmount > 0 && !canPayPart(progress, parsedAmount);
+  const currentOverdraft = amountOverdraft(rawAmount, accountId);
+  const receipt = useTransferInReceipt(transferInId, [accountId], currentOverdraft?.account.id);
+  const buttonHint = paySheetHint({
+    amount: parsedAmount,
+    progress,
+    isEditingPayment,
+    hasOverdraft: currentOverdraft != null,
+    accountBalance: getBalance(accountId),
+  });
   const accountName = nameOf(accountId);
   const cycleLabel = target ? dayjs(new Date(target.year, target.month, 1)).format("MMMM") : "";
   const lateText =
@@ -166,6 +240,8 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
         snapPoints={CONTENT_HEIGHT_SNAP}
         scrollable
         keyboardBlurBehavior="restore"
+        onChange={(index) => setIsOpen(index >= 0)}
+        onDismiss={onDismiss}
       >
         {target ? (
           <View className="px-5 pb-4">
@@ -196,16 +272,15 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
               control={control}
               name="amount"
               rules={{
-                validate: (v) => {
+                validate: (v, values) => {
                   const n = parseFloat(v);
                   if (isNaN(n) || !(isEditingPayment ? n > 0 : n >= 0)) {
                     return "Enter what you paid";
                   }
-                  return (
-                    editProgress == null ||
-                    canPayPart(editProgress, n) ||
-                    "That covers the bill — delete this payment and use Mark as paid"
-                  );
+                  if (editProgress != null && !canPayPart(editProgress, n)) {
+                    return "That covers the bill. Revert this payment and use Mark as paid.";
+                  }
+                  return amountOverdraft(v, values.accountId)?.message ?? true;
                 },
               }}
               render={({ field: { value, onChange, onBlur }, fieldState }) => (
@@ -217,23 +292,41 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
                     onChangeText={onChange}
                     onBlur={onBlur}
                     placeholder="0.00"
-                    error={fieldState.isTouched ? fieldState.error?.message : undefined}
+                    error={overdraftFieldError({
+                      fieldError: fieldState.error?.message,
+                      overdraftMessage: currentOverdraft?.message,
+                      isShown: fieldState.isTouched || currentOverdraft != null,
+                    })}
+                    testID="pay-amount-input"
                   />
-                  {fieldState.isDirty && isCoveringBill ? (
-                    <AppText variant="meta" className="mb-1">That covers the bill — use Mark as paid</AppText>
-                  ) : null}
+                  <ShortfallCallout
+                    fieldError={fieldState.error?.message}
+                    overdraft={currentOverdraft}
+                    surface="spend"
+                    receipt={receipt}
+                    onPress={(pressedOverdraft, sourceId) => {
+                      const draft: PayDraft = { target, footer, values: getValues() };
+                      sheetRef.current?.dismiss(() => onTransferIn(draft, pressedOverdraft, sourceId));
+                    }}
+                  />
                 </>
               )}
             />
             <View className="mt-4 gap-2">
               {progress ? (
                 <>
-                  <AppButton label="Mark as paid" onPress={submit("settle")} disabled={!isValid} />
+                  <AppButton
+                    label="Mark as paid"
+                    onPress={submit("settle")}
+                    disabled={!isValid}
+                    testID="pay-mark-paid-button"
+                  />
                   <AppButton
                     label="Pay part, rest later"
                     variant="tonal"
                     onPress={submit("part")}
                     disabled={!isValid || !canPayPart(progress, parsedAmount)}
+                    testID="pay-part-button"
                   />
                 </>
               ) : (
@@ -241,8 +334,14 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet({ onCon
                   label="Save payment"
                   onPress={submit(isEditingPayment ? "edit" : "settle")}
                   disabled={!isValid}
+                  testID="pay-save-button"
                 />
               )}
+              {buttonHint ? (
+                <AppText variant="meta" className="text-center" testID="pay-sheet-hint">
+                  {buttonHint}
+                </AppText>
+              ) : null}
               {footer?.(() => sheetRef.current?.dismiss())}
             </View>
           </View>

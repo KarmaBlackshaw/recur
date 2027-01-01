@@ -7,7 +7,7 @@ import { Controller } from "react-hook-form";
 import { useAppForm } from "@/utils/useAppForm";
 import dayjs from "dayjs";
 import { AccountPickerSheet, type AccountPickerSheetRef } from "@/components/AccountPickerSheet";
-import { TransferInButton } from "@/components/accounts/TransferInButton";
+import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
 import { AppButton } from "@/components/ui/AppButton";
@@ -24,6 +24,8 @@ import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { sanitizeAmount } from "@/utils/amountInput";
 import { formatAmount } from "@/utils/formatAmount";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
+import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { summarizeLoan } from "@/utils/loans/summarizeLoan";
 import { canChangeLoan } from "@/utils/loans/canChangeLoan";
@@ -207,6 +209,8 @@ export default function AddLoanScreen() {
   }
 
   const values = watch();
+  const overdraft = amountOverdraft(values.amount);
+  const flow = useTransferInFlow([watch("accountId")], overdraft?.account.id);
   const candidate = toLoanInput(values);
   const savedAccountName = accounts.accounts.find((a) => a.id === editing?.accountId)?.name;
   const refundNote =
@@ -385,9 +389,19 @@ export default function AddLoanScreen() {
                 onChangeText={onChange}
                 onBlur={onBlur}
                 placeholder="0.00"
-                error={fieldState.isTouched || amountOverdraft(value) ? fieldState.error?.message : undefined}
+                error={overdraftFieldError({
+                  fieldError: fieldState.error?.message,
+                  overdraftMessage: overdraft?.message,
+                  isShown: fieldState.isTouched || overdraft != null,
+                })}
               />
-              <TransferInButton fieldError={fieldState.error?.message} overdraft={amountOverdraft(value)} />
+              <ShortfallCallout
+                fieldError={fieldState.error?.message}
+                overdraft={overdraft}
+                surface="spend"
+                receipt={flow.receipt}
+                onPress={(o, sourceId) => flow.transferIn(o, sourceId)}
+              />
             </>
           )}
         />

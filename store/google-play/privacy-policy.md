@@ -16,7 +16,7 @@ Everything you enter stays on your phone, in Recur's private storage. There is n
 
 Recur stores:
 
-- **Bills:** name, category, amount (or none yet), due day, how often it repeats, notes, and whether each month's bill is paid.
+- **Bills:** name, category, amount (or none yet), due day, how often it repeats, the number of installment months and plan total if the bill is an installment plan, notes, and whether each month's bill is paid.
 - **Categories:** the category names you use for expenses and income.
 - **Accounts and cards:** name, type, bank name, colour, icon, interest and tax rates, credit limit, statement day, due day, reminder setting, and any logo you pick from your photos. Each card's monthly bill amount is stored too.
 - **Transactions:** payments, card charges, income, transfers and loan entries, each with its amount, date, category and any note you write.

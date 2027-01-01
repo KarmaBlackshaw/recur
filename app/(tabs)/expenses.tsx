@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, View, TouchableOpacity } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -120,6 +120,7 @@ export default function ExpensesScreen() {
     period?: string;
     category?: string;
     type?: string;
+    reset?: string;
   }>();
   // "Charged" only means something once there's a credit card to charge.
   const segments = accounts.some((a) => a.type === "credit") ? SEGMENTS : SEGMENTS.filter(({ value }) => value !== "charged");
@@ -133,6 +134,13 @@ export default function ExpensesScreen() {
   const [search, setSearch] = useState("");
   // Closing the panel keeps its filters; the toggle's badge counts them.
   const [isFilterOpen, filterOpen] = useBoolean(false);
+  useEffect(() => {
+    if (params.reset === undefined) {
+      return;
+    }
+    setSearch("");
+    filterOpen.setFalse();
+  }, [params.reset, filterOpen]);
   const query = search.trim();
   const filterCount = [query !== "", segment !== "all", category != null].filter(Boolean).length;
   const isFiltered = filterCount > 0;

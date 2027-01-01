@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { AppText } from "@/components/ui/AppText";
 import { getGreeting } from "@/utils/dateHelpers";
+import { fromHome } from "@/utils/navigation/fromHome";
 import { useActivityFeed } from "@/utils/useActivityFeed";
 import { groupEntriesByDay } from "@/utils/groupEntriesByDay";
 import { dayTotalOf } from "@/utils/activity/dayTotalOf";
@@ -212,9 +213,9 @@ export default function HomeScreen() {
             <SetupChecklist steps={setup.steps} hasExpenses={false} onDismiss={setup.dismiss} />
           ) : setup.isLoaded ? (
             <EmptyState
-              onAdd={() => router.push("/expense/add?type=recurring")}
+              onAdd={() => router.push(fromHome("/expense/add?type=recurring"))}
               secondaryLabel="Log an expense"
-              onSecondary={() => router.push("/expense/add?type=regular")}
+              onSecondary={() => router.push(fromHome("/expense/add?type=regular"))}
             />
           ) : undefined
         }

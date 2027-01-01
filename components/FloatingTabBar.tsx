@@ -7,6 +7,7 @@ import Feather from "@expo/vector-icons/Feather";
 import type { BottomTabBarProps } from "expo-router/tabs";
 import { AppText } from "@/components/ui/AppText";
 import { AppFab } from "@/components/ui/AppFab";
+import { fromHome } from "@/utils/navigation/fromHome";
 import { colors } from "@/constants/theme";
 import { QUICK_ACTION_HREF, type QuickAction } from "@/constants/quickActions";
 import type { FeatherIconName } from "@/types";
@@ -67,25 +68,29 @@ export function FloatingTabBar({ state, emitter, navigateToTab }: BottomTabBarPr
   }
   const fabLabel = getFabLabel();
 
+  function openHref(href: string) {
+    router.push(activeName === "index" ? fromHome(href) : href);
+  }
+
   function handleAdd() {
     if (activeName === "loans") {
-      router.push("/loan/add");
+      openHref("/loan/add");
       return;
     }
     if (activeName === "accounts") {
-      router.push("/account/edit");
+      openHref("/account/edit");
       return;
     }
     if (isIncomeSegment) {
-      router.push("/income/add");
+      openHref("/income/add");
       return;
     }
-    router.push(`/expense/add?type=${fabType}`);
+    openHref(`/expense/add?type=${fabType}`);
   }
 
   function runQuickAction(action: QuickAction) {
     setIsMenuOpen(false);
-    router.push(QUICK_ACTION_HREF[action]);
+    openHref(QUICK_ACTION_HREF[action]);
   }
 
   return (

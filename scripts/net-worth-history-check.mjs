@@ -460,37 +460,65 @@ const pick = ({ assets, lent, owed, net }) => ({ assets, lent, owed, net });
 
 // ---------- benchmark ----------
 {
-  const MAX_MEDIAN_MS = 500;
+  // Measured history/replay ratio: 0.14-0.28 idle, 0.14-0.26 under 6-worker CPU load (noise moves both sides together).
+  // 0.5 sits ~1.8× above the worst of those and still below 1, so a ~3× slowdown of the incremental path fails it.
+  const MAX_REPLAY_RATIO = 0.5;
   const MAX_STRESS_MEDIAN_MS = 10_000;
   const RUNS = 5;
   const median = (values) => [...values].sort((x, y) => x - y)[Math.floor(values.length / 2)];
   const time = (fn) => {
     const started = performance.now();
-    fn();
-    return performance.now() - started;
+    const result = fn();
+    return { ms: performance.now() - started, result };
   };
-  const measure = (world) => {
-    const runs = Array.from({ length: RUNS }, () => time(() => netWorthHistory(world)));
-    const points = netWorthHistory(world).filter((point) => !point.isToday);
-    const replay = time(() => {
-      for (const point of points) {
-        replayPoint(world, dayjs(point.date).valueOf(), dayjs(point.date).format("YYYY-MM-DD"));
+  const measure = (world, { shouldReplay }) => {
+    const historyRuns = [];
+    const replayRuns = [];
+    let points = [];
+    for (let i = 0; i < RUNS; i++) {
+      const runHistory = () => {
+        const { ms, result } = time(() => netWorthHistory(world));
+        historyRuns.push(ms);
+        if (i === 0) {
+          points = result.filter((point) => !point.isToday);
+        }
+      };
+      const runReplay = () => {
+        replayRuns.push(
+          time(() => {
+            for (const point of points) {
+              replayPoint(world, dayjs(point.date).valueOf(), dayjs(point.date).format("YYYY-MM-DD"));
+            }
+          }).ms
+        );
+      };
+      if (!shouldReplay) {
+        runHistory();
+      } else if (i % 2 === 0) {
+        runHistory();
+        runReplay();
+      } else {
+        runReplay();
+        runHistory();
       }
-    });
-    return { median: median(runs), replay, points: points.length, rows: world.ledger.length };
+    }
+    return {
+      median: median(historyRuns),
+      replay: shouldReplay ? median(replayRuns) : null,
+      points: points.length,
+      rows: world.ledger.length,
+    };
   };
 
-  const bench = measure(makeBenchWorld(1));
+  const bench = measure(makeBenchWorld(1), { shouldReplay: true });
   console.log(
-    `bench netWorthHistory median ${bench.median.toFixed(1)} ms; per-month-end replay ${bench.replay.toFixed(1)} ms (${bench.rows} rows, ${bench.points} month-ends + today)`
+    `bench netWorthHistory median ${bench.median.toFixed(1)} ms; per-month-end replay median ${bench.replay.toFixed(1)} ms; ratio ${(bench.median / bench.replay).toFixed(2)} (${bench.rows} rows, ${bench.points} month-ends + today)`
   );
-  check(`B1 5-year, ${bench.rows}-row median under ${MAX_MEDIAN_MS} ms`, bench.median < MAX_MEDIAN_MS, true);
+  check(`B1 5-year, ${bench.rows}-row median under ${MAX_REPLAY_RATIO}× the per-month-end replay median`, bench.median < bench.replay * MAX_REPLAY_RATIO, true);
   check("B1 benchmark world has 60 month-ends", bench.points >= 59, true);
 
-  const stress = measure(makeStressWorld(1));
-  console.log(
-    `stress netWorthHistory median ${stress.median.toFixed(1)} ms; per-month-end replay ${stress.replay.toFixed(1)} ms (${stress.rows} rows, ${stress.points} month-ends + today)`
-  );
+  const stress = measure(makeStressWorld(1), { shouldReplay: false });
+  console.log(`stress netWorthHistory median ${stress.median.toFixed(1)} ms (${stress.rows} rows, ${stress.points} month-ends + today)`);
   // Loose ceiling: catches a genuine O(N²) regression, tolerates slow or loaded CI machines.
   check(`B2 10-year, ${stress.rows}-row stress median under ${MAX_STRESS_MEDIAN_MS} ms`, stress.median < MAX_STRESS_MEDIAN_MS, true);
 }

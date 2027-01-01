@@ -1,7 +1,7 @@
 import { Platform } from "react-native";
 import { SPREADSHEET_MIME_TYPE, SPREADSHEET_UTI } from "@/constants/spreadsheetExport";
 import { shareFile } from "@/utils/systemScreens";
-import { cacheFileSystem } from "@/utils/spreadsheetExport/cacheFileSystem";
+import { cacheFileSystem } from "@/utils/cache/cacheFileSystem";
 import { downloadCsv } from "@/utils/spreadsheetExport/downloadCsv";
 import { writeSpreadsheetFile } from "@/utils/spreadsheetExport/writeSpreadsheetFile";
 

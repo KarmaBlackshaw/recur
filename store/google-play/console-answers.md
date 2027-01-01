@@ -139,17 +139,18 @@ From the same page's FAQ: "If the user chooses to upload their data directly to 
 
 ### Evidence
 
-- Everything is stored on the phone: SQLite tables in `db/schema.ts` (`expenses` :30, `categories` :43, `prefs` :48, `expense_months` :54, `accounts` :279, `account_transactions` :314, `card_bills` :357, `loans` :366, `transfer_templates` :407); account logos in `utils/accountLogo/logoDir.ts:3`; loan photos in `utils/loanPhotos/loanPhotoDir.ts:3`.
+- Everything is stored on the phone: SQLite tables in `db/schema.ts` (`expenses` :40, `categories` :53, `prefs` :58, `expense_months` :64, `accounts` :289, `account_transactions` :324, `card_bills` :370, `loans` :379, `transfer_templates` :420); account logos in `utils/accountLogo/logoDir.ts:3`; loan photos in `utils/loanPhotos/loanPhotoDir.ts:3`.
 - No Recur code makes a request (h02 Conclusion).
-- Backup export writes a JSON file to the app cache and opens the Android share sheet; the user picks where it goes: `utils/backup.ts:453-492`.
-- Text the user shares into Recur (for example a bank SMS) is parsed on the phone: `app/+native-intent.tsx:9-17`, `utils/sms/parseTransactionSms.ts:159`.
+- Backup export writes a JSON file to the app cache and opens the Android share sheet; the user picks where it goes: `utils/backup.ts:169-215` (file `:205-207`, share `:209-212`). It deletes earlier `recur-backup-*.json` cache files first (`utils/cache/replaceCachedFile.ts:9-15`, `utils/backup/isBackupExportFile.ts:3-5`).
+- Spreadsheet export (Settings → Export spreadsheet → Export CSV) writes one CSV file of the user's money movements for a month, a year or all time to the app cache, then opens the Android share sheet; the user picks where it goes: `utils/spreadsheetExport/saveSpreadsheet.ts:13-18`, `utils/cache/cacheFileSystem.ts:5`. It deletes earlier `recur-spreadsheet-*.csv` cache files first (`utils/spreadsheetExport/writeSpreadsheetFile.ts:5-7`, `utils/cache/replaceCachedFile.ts:9-15`). Its columns are in `constants/spreadsheetExport.ts:8-16`.
+- Text the user shares into Recur (for example a bank SMS) is parsed on the phone: `app/+native-intent.tsx:12-17`, `utils/sms/parseTransactionSms.ts:159`.
 - Reminders are local notifications: `utils/notifications.ts:169`.
 - Firebase Messaging ships inside `expo-notifications` (`node_modules/expo-notifications/android/build.gradle:43`), but there is no `google-services` config, so no Firebase app is created and nothing is sent (h02 §2-3).
 - Android Auto Backup is on: the merged manifest has `allowBackup="true"`, the Expo default (`@expo/config-plugins/build/android/AllowBackup.js:37`).
 
 ### Ambiguity and the owner's choice
 
-1. **Backup export.** Google does not say whether a file the user hands to another app through the share sheet is "sharing" (h01 §8a). The user starts it, picks the target and expects the data to go there, which fits the user-initiated exemption and the FAQ on uploads to the user's own cloud storage. Answer No (recommended). The privacy policy describes the export plainly either way.
+1. **Backup export and spreadsheet export.** Google does not say whether a file the user hands to another app through the share sheet is "sharing" (h01 §8a). Recur has two such files: the JSON backup (Settings → Export data) and the CSV spreadsheet of money movements (Settings → Export spreadsheet). In both the user starts it, picks the target and expects the data to go there, which fits the user-initiated exemption and the FAQ on uploads to the user's own cloud storage. Answer No (recommended). The privacy policy describes both exports plainly either way.
 2. **Android Auto Backup.** It is Android's own service, run under the user's Google account backup settings, and Recur's developer never receives the data. That is close to the cloud-storage FAQ above, but Google's page does not mention Auto Backup. Options:
    - Keep `allowBackup` on (D17 default, recommended): users keep restore from their Android device backup. Answer No and disclose it in the privacy policy.
    - Set `"allowBackup": false` under `android` in `app.json`: the question goes away, and users lose Android device-backup restore, keeping only Recur's own export. Needs a rebuild.
@@ -195,7 +196,7 @@ See the table. All data stays on the phone (§4).
 
 ### Ambiguity and the owner's choice
 
-Only the wording. If a live question asks about content "users can share" and means the backup export, answer No: the export is a file the user sends to their own chosen app, with no other Recur user on the other end.
+Only the wording. If a live question asks about content "users can share" and means the backup or spreadsheet export, answer No: each export is a file the user sends to their own chosen app, with no other Recur user on the other end.
 
 ## 6. Target audience and content
 
@@ -344,7 +345,7 @@ The table lists every `<uses-permission>` in the final merged release manifest, 
 | Permission | Injected by | Used by Recur? | Declaration or block action |
 |---|---|---|---|
 | `android.permission.INTERNET` | App manifest (Expo template) and `expo-file-system` | No runtime use. The app makes no network call (h02 Conclusion, §4); the permission is a template default, and Firebase Messaging also needs it. | No form. Left in. |
-| `android.permission.READ_EXTERNAL_STORAGE` (maxSdk 32) | App manifest (template, capped at 32) and `expo-file-system` | No. App files go to the app's own folders only: `utils/accountLogo/logoDir.ts:3`, `utils/loanPhotos/loanPhotoDir.ts:3`, `utils/backup.ts:485`. Photos come from the system picker (`utils/systemScreens.ts:43`, `components/loans/LoanPhotos.tsx:22`). Grep `PermissionsAndroid\|READ_EXTERNAL_STORAGE\|WRITE_EXTERNAL_STORAGE\|getExternalStorage\|MANAGE_EXTERNAL` found 0. | No form named on the page. Report only; see the owner's choice. |
+| `android.permission.READ_EXTERNAL_STORAGE` (maxSdk 32) | App manifest (template, capped at 32) and `expo-file-system` | No. App files go to the app's own folders only: `utils/accountLogo/logoDir.ts:3`, `utils/loanPhotos/loanPhotoDir.ts:3`, `utils/backup.ts:170`, `utils/cache/cacheFileSystem.ts:5`. Photos come from the system picker (`utils/systemScreens.ts:52-53`, `components/loans/LoanPhotos.tsx:22`). Grep `PermissionsAndroid\|READ_EXTERNAL_STORAGE\|WRITE_EXTERNAL_STORAGE\|getExternalStorage\|MANAGE_EXTERNAL` found 0. | No form named on the page. Report only; see the owner's choice. |
 | `android.permission.SYSTEM_ALERT_WINDOW` | App manifest, from the Expo prebuild template (`android/app/src/main/AndroidManifest.xml:7`); the debug manifest adds it too | No. Grep `SYSTEM_ALERT_WINDOW\|ACTION_MANAGE_OVERLAY\|canDrawOverlays` found 0. | No form named on the page. Report only (D18); see the owner's choice. |
 | `android.permission.USE_BIOMETRIC` | `expo-local-authentication` 58.0.3 | Yes, app lock: `context/AppLockContext.tsx:69` (`authenticateAsync`), `:42` (`getEnrolledLevelAsync`). | None. |
 | `android.permission.USE_FINGERPRINT` | `expo-local-authentication` 58.0.3 | Yes, the same app lock calls; the library declares this older fingerprint permission alongside `USE_BIOMETRIC` for older Android versions. | None. |

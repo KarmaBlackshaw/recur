@@ -22,7 +22,7 @@ Recur stores:
 - **Transactions:** payments, card charges, income, transfers and loan entries, each with its amount, date, category and any note you write.
 - **Loans:** the borrower's name, amount lent, date, interest terms, a note, and any photos you attach, such as a picture of an IOU or receipt.
 - **Transfer templates:** saved transfers with their accounts, amounts, fees and notes.
-- **Preferences:** the name you may set in Settings, your reminder time, whether reminders are on, how some screens are sorted or grouped, when you last made a backup, and your app lock settings.
+- **Preferences:** the name you may set in Settings, your reminder time, whether reminders are on, how some screens are sorted or grouped, when you last made a backup, your app lock settings, and a few flags for things you have already seen or dismissed, such as a hint, the setup checklist or the backup reminder.
 
 Photos you pick (loan photos and account logos) are copied into Recur's private storage. The original stays in your photo library.
 
@@ -34,7 +34,8 @@ Recur's code makes no network request. It has no servers, no analytics, no ads, 
 
 Data leaves your phone only through things you do or your phone does:
 
-- **Backup export.** When you tap Export in Settings, Recur writes one JSON file with your records, preferences and photos, then opens Android's share sheet. You choose where it goes. Once it reaches another app, such as an email app or a cloud drive, that app's privacy policy applies. Importing a backup reads a file you pick and adds what is missing.
+- **Backup export.** When you tap Export data in Settings, Recur writes one JSON file with your records, some of your preferences (not your app lock settings) and your photos, then opens Android's share sheet. You choose where it goes. Once it reaches another app, such as an email app or a cloud drive, that app's privacy policy applies. Importing a backup reads a file you pick and adds what is missing.
+- **Spreadsheet export.** When you tap Export spreadsheet in Settings, pick a month, a year or all time, and tap Export CSV, Recur writes one CSV file, named like recur-spreadsheet-2027-01.csv, recur-spreadsheet-2027.csv or recur-spreadsheet-all-time.csv, then opens Android's share sheet. You choose where it goes. Once it reaches another app, such as an email app or a cloud drive, that app's privacy policy applies. The file has one row for each money movement in that period: bill and expense payments, card charges, card bill payments, income, interest and tax withheld, transfers and their fees, and loans you gave and their repayments. Each row has the date, the type, a description, the category, the account name, the amount with its sign, and the borrower's name or the other account. The description is a bill or expense's note if you wrote one, otherwise its name, with the month added for a recurring bill. For income, transfers, fees and loans you gave it is the note you wrote, else a plain label such as the category or the type. A card bill payment reads the card's name followed by "bill payment", and a repayment reads the borrower's name followed by "repaid". The file leaves out photos and logos, your preferences, app lock and reminder settings, and bank names, interest and tax rates, credit limits and due days.
 - **Android Auto Backup.** Recur's app manifest allows Android's own device backup. If your device backup is on, Android may copy Recur's app data to your Google account. You control this in your phone's Android settings. We do not receive that copy.
 - **This policy's web page.** When you tap Privacy policy in Settings, Recur asks your phone to open this policy's web page in your browser. Recur makes no network request and sends no data. Your browser and the page's host, GitHub Pages, handle that visit under their own privacy policies.
 
@@ -42,8 +43,6 @@ Two technical notes, for full disclosure:
 
 - Recur's manifest declares the internet permission, which Android tooling adds to apps by default. Recur does not use it.
 - A push-messaging library (Firebase Messaging) is packaged inside the notifications library Recur uses. Recur never starts it, has no setup file for it, and sends nothing through it. Recur's reminders are scheduled on your phone.
-
-A hand-edited backup file could point an account logo at a web address. If you import such a file, Android would load that image from the web when the account shows. Backups made by Recur do not contain web addresses.
 
 ## Permissions and why
 
@@ -82,11 +81,11 @@ Recur has two home screen widgets. Upcoming bills lists late and due bills, with
 
 ## Retention and deletion
 
-Recur keeps your data until you delete it. You can delete records in the app, clear Recur's storage in Android settings, or uninstall the app. We hold no copy of your data. Copies you exported, or that Android's device backup made, stay where they were sent until you delete them there.
+Recur keeps your data until you delete it. You can delete records in the app, clear Recur's storage in Android settings, or uninstall the app. We hold no copy of your data. Copies you exported, or that Android's device backup made, stay where they were sent until you delete them there. Recur also keeps copies in its own cache, which is part of its private storage: the latest backup file it has exported and the latest spreadsheet file (Recur deletes the earlier ones when it writes a new one), a copy of each backup file you import, and a copy that the photo picker leaves of each photo you pick for a loan photo or an account logo (Recur never deletes these two kinds of copies). Clearing Recur's storage or cache in Android settings, or uninstalling the app, removes them.
 
 ## Security
 
-Your data sits in Recur's private storage, protected by Android's app sandbox. Recur does not encrypt the database separately. Use your phone's screen lock, and turn on Recur's app lock if you want another check when the app opens. Keep backup files somewhere you trust, because they are readable by anyone who has them.
+Your data sits in Recur's private storage, protected by Android's app sandbox. Recur does not encrypt the database separately. Use your phone's screen lock, and turn on Recur's app lock if you want another check when the app opens. Keep backup and spreadsheet files somewhere you trust, because they are readable by anyone who has them.
 
 ## Children
 

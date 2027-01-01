@@ -34,11 +34,4 @@ export interface TRowContext {
   getPayments: GetPayments;
 }
 
-export interface TCacheFileSystem {
-  directory: string;
-  list: (directory: string) => Promise<string[]>;
-  remove: (uri: string) => Promise<void>;
-  write: (uri: string, contents: string) => Promise<void>;
-}
-
 export type TExportPlan = { kind: "empty" } | { kind: "file"; fileName: string; csv: string; count: number };

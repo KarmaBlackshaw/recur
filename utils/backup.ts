@@ -17,14 +17,17 @@ import { getPreference, setPreference } from '@/db/preferences';
 import { backfillHistory, getDB } from '@/db/schema';
 import { withWriteTransaction } from '@/db/withWriteTransaction';
 import { CASH_ACCOUNT_ID } from '@/constants/accounts';
-import { BACKUP_PREFERENCE_KEYS, BACKUP_VERSION } from '@/constants/backup';
+import { BACKUP_EXTENSION, BACKUP_FILE_PREFIX, BACKUP_PREFERENCE_KEYS, BACKUP_VERSION } from '@/constants/backup';
 import { PREF_LAST_BACKUP_AT } from '@/constants/preferences';
 import { LOGO_DIR } from '@/utils/accountLogo/logoDir';
 import { resolveAccountLogo } from '@/utils/accountLogo/resolveAccountLogo';
+import { cacheFileSystem } from '@/utils/cache/cacheFileSystem';
+import { replaceCachedFile } from '@/utils/cache/replaceCachedFile';
 import { newLoanPhotoPath } from '@/utils/loanPhotos/newLoanPhotoPath';
 import { resolveLoanPhoto } from '@/utils/loanPhotos/resolveLoanPhoto';
 import { applyRestoredLogos } from '@/utils/backup/applyRestoredLogos';
 import { isString } from '@/utils/backup/guards';
+import { isBackupExportFile } from '@/utils/backup/isBackupExportFile';
 import { parseBackup } from '@/utils/backup/parseBackup';
 import { planBillMonthRestore } from '@/utils/backup/planBillMonthRestore';
 import { selectLogosToRestore } from '@/utils/backup/selectLogosToRestore';
@@ -164,6 +167,10 @@ function tally(summary: ImportSummary, kind: TRestoredRowKind, changes: number):
 }
 
 export async function exportBackup(): Promise<void> {
+  const fs = cacheFileSystem();
+  if (fs === null) {
+    throw new Error("Can't save files on this device.");
+  }
   const expenses = await getAllExpenses();
   const categories = await getAllCategories();
   const incomeCategories = await getAllCategories('income');
@@ -195,9 +202,9 @@ export async function exportBackup(): Promise<void> {
   };
 
   const dateSlug = new Date().toISOString().slice(0, 10);
-  const uri = `${FileSystem.cacheDirectory}recur-backup-${dateSlug}.json`;
+  const fileName = `${BACKUP_FILE_PREFIX}${dateSlug}${BACKUP_EXTENSION}`;
 
-  await FileSystem.writeAsStringAsync(uri, JSON.stringify(backup, null, 2));
+  const uri = await replaceCachedFile(fs, isBackupExportFile, fileName, JSON.stringify(backup, null, 2));
 
   await shareFile(uri, {
     mimeType: 'application/json',

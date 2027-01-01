@@ -16,6 +16,7 @@ const { groupCardStatements } = await import("@/utils/accounts/groupCardStatemen
 const { cardBillsFor } = await import("@/utils/accounts/cardBillsFor");
 const { billForPurchase, compareCardTxns, isBillTbd, paysBillEarly } = await import("@/utils/cardBills");
 const { isBillOverdue } = await import("@/utils/accounts/isBillOverdue");
+const { OVERDUE_LOOKBACK_MONTHS } = await import("@/utils/computeDueBills");
 const { inEffectTransactions } = await import("@/utils/reversals/inEffectTransactions");
 const { round } = await import("@/utils/round");
 const { billPaidOn } = await import("@/utils/accounts/billPaidOn");
@@ -94,6 +95,10 @@ const billPaidOnNaive = ({ account, transactions, billOverrides, bill }) => {
 
 // The statement-band rules (A42–A44, statement-band spec), read off the cycle's bill and isBillOverdue, never off the
 // band. Tone "positive" is BandHeader's mint (A32); its accent is the `paid` token.
+// A8: a bill is overdue on a band only inside #198's lookback: its due month is at most OVERDUE_LOOKBACK_MONTHS before
+// `today`'s calendar month (openCardBills' window); an older unpaid bill has no Payment due or Home row, so no red band.
+const isOverdueInLookback = ({ year, month }, bill, today) =>
+  year * 12 + month >= today.getFullYear() * 12 + today.getMonth() - OVERDUE_LOOKBACK_MONTHS && isBillOverdue(bill, today);
 const dayCount = (count) => `${count} ${count === 1 ? "day" : "days"}`;
 const bandFields = (band) => [band.subtitle, band.subtitleTone, band.icon, band.accent, band.rightCaption, band.isCollapsedByDefault, band.canOpenBill];
 const expectedBand = (cycle, paidOn, today) => {
@@ -112,12 +117,15 @@ const expectedBand = (cycle, paidOn, today) => {
   const daysToDue = dayjs(cycle.dueDate).startOf("day").diff(dayjs(today).startOf("day"), "day");
   // D27: a part-paid bill leads with what's paid, overdue or not.
   const paidSoFar = bill.paid > 0 ? `${formatAmount(bill.paid)} paid` : null;
-  if (isBillOverdue(bill, today)) {
+  if (isOverdueInLookback(cycle, bill, today)) {
     const daysLate = `${dayCount(-daysToDue)} late`;
     return [paidSoFar === null ? daysLate : `${paidSoFar} · ${daysLate}`, "negative", "alert-triangle", colors.overdue, rightCaption, false, true];
   }
+  // Past due but not overdue (beyond the lookback): the date alone, never a negative "in N days".
+  const dueOn = dayjs(cycle.dueDate).format("MMM D");
   const dueIn = daysToDue === 0 ? "today" : `in ${dayCount(daysToDue)}`;
-  const subtitle = paidSoFar !== null ? `${paidSoFar} · due ${dueIn}` : `Due ${dayjs(cycle.dueDate).format("MMM D")} · ${dueIn}`;
+  const dueSuffix = daysToDue < 0 ? "" : ` · ${dueIn}`;
+  const subtitle = paidSoFar !== null ? `${paidSoFar} · due ${daysToDue < 0 ? dueOn : dueIn}` : `Due ${dueOn}${dueSuffix}`;
   return [subtitle, "neutral", "credit-card", colors.secondary, rightCaption, false, true];
 };
 
@@ -622,7 +630,7 @@ for (const [statementDay, dueDay] of CARDS) {
         cycles.map((cycle) => [cycle.key, cycle.isOverdue, cycle.isTbd, cycle.isCurrentOpen]),
         cycles.map((cycle) => {
           const bill = billOf(cycle);
-          return [cycle.key, isBillOverdue(bill, today), isBillTbd(bill), !dayjs(cycle.cutoff).isBefore(today, "day")];
+          return [cycle.key, isOverdueInLookback(cycle, bill, today), isBillTbd(bill), !dayjs(cycle.cutoff).isBefore(today, "day")];
         })
       );
 
@@ -662,6 +670,8 @@ for (const [statementDay, dueDay] of CARDS) {
 
       const paidOns = new Map(cycles.map((cycle) => [cycle.key, billPaidOn({ account: card, transactions, billOverrides, bill: cycle.bill })]));
       const bands = cycles.map((cycle) => statementBand(cycle, paidOns.get(cycle.key), today));
+      // D8: no band subtitle prints a negative count ("in -151 days").
+      check(`D8 ${id}: no band subtitle has a negative day count`, bands.filter((band) => /-\d.* day/.test(band.subtitle)).map((band) => band.subtitle), []);
       // A47 / D12: a closed band shows the CardBill; the current band shows its charges so far, credits left out.
       check(
         `p2-stmt-total ${id}: band total = CardBill.amount (closed) / Σ charges (current)`,
@@ -821,6 +831,30 @@ const boardFields = ({ band }) => [band.label, band.caption, band.total, ...band
     5000, "Nov 16 – Dec 15", "January bill", 10988.41, "₱5,000.00 paid · 26 days late", "negative", "alert-triangle", colors.overdue,
     undefined, false, true,
   ]);
+}
+{
+  // D8: a closed unpaid bill past its due date but beyond the overdue lookback (Jan 2027 bill, due Jan 5; on Jun 15 the
+  // window is the Mar–Jul due months) is a plain closed statement that reads its due date, never "in -N days".
+  const charge = txn("lb-c", "cobalt", "payment", 10988.41, at(2026, 10, 20), { category: "Electronics Store" });
+  const part = txn("lb-p", "cobalt", "transfer", -5000, at(2026, 11, 20));
+  const today = at(2027, 5, 15);
+  const unpaid = bandsOf({ rows: [charge], today });
+  const partPaid = bandsOf({ rows: [charge, part], today });
+  for (const [name, bands, subtitle] of [
+    ["unpaid", unpaid, "Due Jan 5"],
+    ["part-paid", partPaid, "₱5,000.00 paid · due Jan 5"],
+  ]) {
+    const jan = bands.get("2027-0");
+    check(`D8 beyond the lookback, ${name}: not overdue, the due date alone, neutral, credit-card, secondary accent`, [jan.cycle.isOverdue, jan.cycle.bill.isPaid, jan.band.subtitle, jan.band.subtitleTone, jan.band.icon, jan.band.accent], [
+      false, false, subtitle, "neutral", "credit-card", colors.secondary,
+    ]);
+    check(`D8 beyond the lookback, ${name}: Feb (4 months back) is not overdue either, Mar (the window's oldest) is, 102 days late`, [
+      bands.get("2027-1").cycle.isOverdue,
+      bands.get("2027-2").cycle.isOverdue,
+      bands.get("2027-2").band.subtitle.endsWith("102 days late"),
+    ], [false, true, true]);
+  }
+  check("D8 beyond the lookback, Feb unpaid: Due Feb 5 (no count)", unpaid.get("2027-1").band.subtitle, "Due Feb 5");
 }
 {
   // A charge refunded inside its own window: the Dec 2026 bill is ₱0 → "Nothing due", collapsed, no paid date.

@@ -4,6 +4,7 @@ import { cardBillsFor } from "@/utils/accounts/cardBillsFor";
 import { isBillCard } from "@/utils/accounts/isBillCard";
 import { isBillOverdue } from "@/utils/accounts/isBillOverdue";
 import { statementWindow } from "@/utils/accounts/statementWindow";
+import { OVERDUE_LOOKBACK_MONTHS } from "@/utils/computeDueBills";
 import { orderBy, sumBy } from "@/utils/collections";
 import { round } from "@/utils/round";
 import type { Account, AccountTransaction, CardBill, CardBillOverride } from "@/types";
@@ -75,6 +76,9 @@ export function groupCardStatements({
   const billOf = ({ year, month }: DueMonth): CardBill | undefined =>
     cardBillsFor({ accounts: [account], transactions, billOverrides, year, month, now: through })[0];
   const monthIndex = ({ year, month }: DueMonth) => year * 12 + month;
+  // The overdue window #198's openCardBills reads (calendar month of `today` back OVERDUE_LOOKBACK_MONTHS, by due month): a
+  // bill unpaid for longer has no "Payment due" or Home row, so its statement stays a plain closed one, not a red band.
+  const oldestOverdueIndex = monthIndex({ year: today.getFullYear(), month: today.getMonth() }) - OVERDUE_LOOKBACK_MONTHS;
   // The months that have rows, an override or are today's, each billed once; an inactive month emits no cycle.
   const bills = new Map<string, CardBill>();
   for (const [key, due] of months) {
@@ -127,7 +131,7 @@ export function groupCardStatements({
       // Σ -amount, not -Σ amount: a cycle with no credits reads 0, never -0.
       paymentsTotal: round(sumBy(inEffect.filter((row) => row.amount < 0), (row) => -row.amount), 2),
       isCurrentOpen: !dayjs(cutoff).isBefore(today, "day"),
-      isOverdue: isBillOverdue(bill, today),
+      isOverdue: index >= oldestOverdueIndex && isBillOverdue(bill, today),
       isTbd: isBillTbd(bill),
       carriedIn,
     });

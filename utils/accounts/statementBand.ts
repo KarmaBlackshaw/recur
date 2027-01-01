@@ -88,13 +88,19 @@ export function statementBand(cycle: CardStatementCycle, paidOn: Date | null, to
     };
   }
 
+  // Past due but outside the overdue lookback (so not flagged overdue): the date alone, never a negative "in N days".
+  const dueOn = dayjs(cycle.dueDate).format("MMM D");
   const dueIn = daysToDue === 0 ? "today" : `in ${countLabel(daysToDue, "day", "days")}`;
+  const isPastDue = daysToDue < 0;
+  let subtitle: string;
+  if (paidSoFar === null) {
+    subtitle = isPastDue ? `Due ${dueOn}` : `Due ${dueOn} · ${dueIn}`;
+  } else {
+    subtitle = `${paidSoFar} · due ${isPastDue ? dueOn : dueIn}`;
+  }
   return {
     ...shared,
-    subtitle:
-      paidSoFar !== null
-        ? `${paidSoFar} · due ${dueIn}`
-        : `Due ${dayjs(cycle.dueDate).format("MMM D")} · ${dueIn}`,
+    subtitle,
     subtitleTone: "neutral",
     icon: "credit-card",
     accent: colors.secondary,

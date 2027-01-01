@@ -145,6 +145,7 @@ const { netWorthHistory } = await import("../utils/netWorth/netWorthHistory.ts")
 const { groupCardStatements } = await import("../utils/accounts/groupCardStatements.ts");
 const { statementBand } = await import("../utils/accounts/statementBand.ts");
 const { dueBillFor } = await import("../utils/accounts/dueBillFor.ts");
+const { openCardBillsFor } = await import("../utils/accounts/openCardBillsFor.ts");
 const { isBillOverdue } = await import("../utils/accounts/isBillOverdue.ts");
 const { isBillCard } = await import("../utils/accounts/isBillCard.ts");
 const { isPaymentRefusal } = await import("../utils/accounts/isPaymentRefusal.ts");
@@ -2293,6 +2294,76 @@ for (const [shapeName, shape] of Object.entries(SHAPES)) {
   }
 }
 check("A8 the sweeps reached overdue picks, with a billed installment month in the overdue statement, and days with none", [seenA8.overdue > 0, seenA8.planInBand > 0, seenA8.none > 0], [true, true, true]);
+
+// The SET of overdue bands is the set of bills the lookback path lists as overdue, for bills older than the lookback too.
+// A bill unpaid for 4–5 months has no "Payment due" row and no Home row (openCardBillsFor stops OVERDUE_LOOKBACK_MONTHS
+// back), so its statement stays a plain closed one. Fixtures: an unpaid bill 5 and 4 months back, one inside the window.
+const monthLabel = (year, month) => `${year}-${String(month + 1).padStart(2, "0")}`;
+const overdueBandKeys = (shape, state, today) => {
+  const raw = ledgerFor(shape, state);
+  return groupCardStatements({ account: C, ledger: raw, transactions: inEffectTransactions(raw), billOverrides: shape.overrides, today })
+    .filter((cycle) => cycle.isOverdue)
+    .map((cycle) => monthLabel(cycle.year, cycle.month))
+    .sort();
+};
+const listedOverdueKeys = (shape, state, today) =>
+  openCardBillsFor({ account: C, getCardBills: worldOf(shape, state, today).getCardBills, today })
+    .filter((bill) => isBillOverdue(bill, today))
+    .map((bill) => monthLabel(bill.year, bill.month))
+    .sort();
+const OLD_UNPAID = {
+  rows: [
+    ...THIRD,
+    txn("old-dec", "C", "payment", 1200, noon(2026, 11, 10)), // due Jan 25 2027
+    txn("old-jan", "C", "payment", 800, noon(2027, 0, 10)), // due Feb 25
+    txn("old-mar", "C", "payment", 500, noon(2027, 2, 10)), // due Apr 25
+    txn("old-may", "C", "payment", 300, noon(2027, 4, 10)), // due Jun 25
+  ],
+  overrides: [],
+};
+const NO_STATE = { rows: [] };
+// Bands and listed bills relate like this, for any card and day: every band sits inside the lookback window; every
+// listed overdue bill has a band, and the oldest band is the oldest listed bill; a band with no listed bill of its own
+// holds only a balance carried from an older listed bill (openCardBills lists what a statement ADDED to the older one's
+// remaining), so some older bill is listed. Only when nothing is listed is there no band at all.
+const bandsVersusListed = (shape, state, today) => {
+  const bands = overdueBandKeys(shape, state, today);
+  const listed = listedOverdueKeys(shape, state, today);
+  const thisMonth = monthIndex(today.getFullYear(), today.getMonth());
+  const indexOf = (key) => monthIndex(Number(key.slice(0, 4)), Number(key.slice(5)) - 1);
+  const outside = bands.filter((key) => indexOf(key) < thisMonth - OVERDUE_LOOKBACK_MONTHS);
+  const unlisted = bands.filter((key) => !listed.includes(key));
+  const unexplained = unlisted.filter((key) => !listed.some((older) => older < key));
+  const lost = listed.filter((key) => !bands.includes(key));
+  if (outside.length > 0 || unexplained.length > 0 || lost.length > 0 || bands[0] !== listed[0]) {
+    return { bands, listed, outside, unexplained, lost };
+  }
+  return null;
+};
+{
+  const today = noon(2027, 5, 15);
+  const raw = ledgerFor(OLD_UNPAID, NO_STATE);
+  const cycles = groupCardStatements({ account: C, ledger: raw, transactions: inEffectTransactions(raw), billOverrides: [], today });
+  const closedOld = cycles.filter((cycle) => ["2027-01", "2027-02"].includes(monthLabel(cycle.year, cycle.month))).reverse(); // newest first → Jan, Feb
+  check("A8 lookback: unpaid 5 and 4 months back on Jun 15 (window Mar–Jul) there are statements for them, unpaid, but not overdue", closedOld.map((cycle) => [monthLabel(cycle.year, cycle.month), cycle.bill.isPaid, cycle.isOverdue]), [
+    ["2027-01", false, false],
+    ["2027-02", false, false],
+  ]);
+  check("A8 lookback: the overdue bands are Mar, Apr and May (May only carries the older bills), Payment due lists Mar and Apr", [overdueBandKeys(OLD_UNPAID, NO_STATE, today), listedOverdueKeys(OLD_UNPAID, NO_STATE, today)], [
+    ["2027-03", "2027-04", "2027-05"],
+    ["2027-03", "2027-04"],
+  ]);
+  const due = dueBillFor({ account: C, getCardBills: worldOf(OLD_UNPAID, NO_STATE, today).getCardBills, today });
+  check("A8 lookback: Payment due names the oldest band (Mar 2027), not the 5-month-old January bill", [due.year, due.month], [2027, 2]);
+}
+const lookbackDays = (from, count) => Array.from({ length: count }, (_, i) => dayjs(from).startOf("day").add(i, "day").hour(12).toDate());
+sweep("A8 lookback: unpaid bills 1–5 months back, every day Jan 1 – Oct 31 2027: bands vs listed bills", lookbackDays(noon(2027, 0, 1), 304), (today) => bandsVersusListed(OLD_UNPAID, NO_STATE, today));
+for (const [shapeName, shape] of Object.entries(SHAPES)) {
+  for (const [name, state] of A8_STATES) {
+    const last = Math.max(...state.rows.map((r) => Date.parse(r.createdAt)));
+    sweep(`A8 lookback ${name}, ${shapeName}: the 230 days after the last row, bands vs listed bills`, lookbackDays(dayjs(last).add(1, "day").toDate(), 230), (today) => bandsVersusListed(shape, state, today));
+  }
+}
 
 // ---------- A9: paying off early and reverting it, with #198's parked drafts and the refused-payment rule ----------
 // #198 parks the open sheet's draft (PayFlowContext: `pay`, `confirm`, `cardBill`) while the user tops up a source account

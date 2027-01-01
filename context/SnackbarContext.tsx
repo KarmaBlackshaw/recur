@@ -4,6 +4,7 @@ import Animated, { FadeInDown, FadeOutDown, useReducedMotion } from "react-nativ
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/components/ui/AppText";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 
 const VISIBLE_MS = 5000;
 // Clears the floating tab bar (its bottom inset + 12dp gap + ~60dp bar) with room to spare.
@@ -54,7 +55,7 @@ export function SnackbarProvider({ children }: { children: React.ReactNode }) {
     try {
       await onAction();
     } catch (e) {
-      console.error("Snackbar action failed", e);
+      logFailure(e, "Snackbar action failed");
       alertFailure("That didn't work", e);
     }
   }

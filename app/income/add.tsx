@@ -20,6 +20,7 @@ import { AppTextInput } from "@/components/ui/AppTextInput";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
@@ -161,7 +162,7 @@ export default function AddIncomeScreen() {
       allowLeave();
       router.back();
     } catch (error) {
-      console.error(error);
+      logFailure(error);
       alertFailure("Save failed", error);
     }
   });
@@ -181,7 +182,7 @@ export default function AddIncomeScreen() {
             allowLeave();
             router.back();
           } catch (error) {
-            console.error(error);
+            logFailure(error);
             alertFailure("Delete failed", error);
           }
         },

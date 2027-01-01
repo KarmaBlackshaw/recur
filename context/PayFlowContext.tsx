@@ -17,6 +17,7 @@ import { successHaptic } from "@/utils/haptics";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import type { OverdraftError } from "@/utils/accounts/OverdraftError";
 import { isPaymentRefusal } from "@/utils/accounts/isPaymentRefusal";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { canRestorePayConfirm } from "@/utils/expenses/canRestorePayConfirm";
 import {
   NO_SHEET_TRANSFER_IN,
@@ -156,11 +157,8 @@ export function PayFlowProvider({ children }: { children: React.ReactNode }) {
       successHaptic();
       snackbar.show({ message, actionLabel: "Undo", onAction: undo });
     } catch (e) {
-      const isRefused = isPaymentRefusal(e);
-      if (!isRefused) {
-        console.error(`Couldn't ${action}`, e);
-      }
-      alertFailure(`${isRefused ? "Can't" : "Couldn't"} ${action}`, e);
+      logFailure(e, `Couldn't ${action}`);
+      alertFailure(`${isPaymentRefusal(e) ? "Can't" : "Couldn't"} ${action}`, e);
     }
   }
 

@@ -37,6 +37,7 @@ import { expenseTitle } from "@/utils/expenseHelpers";
 import { useRefreshControl } from "@/utils/useRefreshControl";
 import { useToday } from "@/utils/useToday";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { useRevertTransfer } from "@/utils/accounts/useRevertTransfer";
 import { useRevertLoan } from "@/utils/loans/useRevertLoan";
 import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
@@ -257,7 +258,7 @@ export default function AccountDetailScreen() {
           try {
             await remove();
           } catch (e) {
-            console.error("Delete transaction failed", e);
+            logFailure(e, "Delete transaction failed");
             alertFailure("Delete failed", e);
           }
         },

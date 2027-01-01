@@ -23,7 +23,7 @@ import { cardBillOwed } from "@/utils/accounts/cardBillOwed";
 import { cardBillPaymentText } from "@/utils/accounts/cardBillPaymentText";
 import type { OverdraftError } from "@/utils/accounts/OverdraftError";
 import { isBillCard } from "@/utils/accounts/isBillCard";
-import { isPaymentRefusal } from "@/utils/accounts/isPaymentRefusal";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { parseOptionalAmount } from "@/utils/accounts/parseOptionalAmount";
 import { restoreCardBillDraft } from "@/utils/accounts/restoreCardBillDraft";
@@ -217,9 +217,7 @@ export const CardBillSheet = forwardRef<CardBillSheetRef, Props>(function CardBi
         statementAmount: override,
       });
     } catch (e) {
-      if (!isPaymentRefusal(e)) {
-        console.error("Card payment failed", e);
-      }
+      logFailure(e, "Card payment failed");
       alertFailure("Payment failed", e);
     }
   }

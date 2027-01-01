@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import React, { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { View } from "react-native";
 import { Controller } from "react-hook-form";
 import { useAppForm } from "@/utils/useAppForm";
@@ -22,7 +22,7 @@ import { billProgress, canPayPart } from "@/utils/expenses/billProgress";
 import { formatAmount } from "@/utils/formatAmount";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
-import { payBalanceChanges } from "@/utils/accounts/payBalanceChanges";
+import { usePaymentOverdraft } from "@/utils/accounts/usePaymentOverdraft";
 import { paySheetHint } from "@/utils/expenses/paySheetHint";
 import { resolvePayPaymentId } from "@/utils/expenses/resolvePayPaymentId";
 import type { OverdraftError } from "@/utils/accounts/OverdraftError";
@@ -82,7 +82,7 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
   const [footer, setFooter] = useState<SheetFooter>();
   const [isOpen, setIsOpen] = useState(false);
   const { expenses, getBillProgress, getDisplayAmount, getMonthAmount, getMonthPaidAt, getMonthStatus } = useExpenses();
-  const { nameOf, activeAccounts, getBalance, getPayments, transactions, overdraftError } = useAccounts();
+  const { nameOf, activeAccounts, getBalance, getPayments } = useAccounts();
   const {
     control,
     handleSubmit,
@@ -180,16 +180,13 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
 
   const accountId = watch("accountId");
 
-  useEffect(() => {
-    if (isOpen && getValues("amount") !== "") {
-      trigger("amount");
-    }
-  }, [isOpen, target, accountId, transactions]);
-
-  function amountOverdraft(value: string, payFrom: string) {
-    const check = payBalanceChanges({ accountId: payFrom, amount: value, paymentId: target?.paymentId });
-    return check && overdraftError(check.changes, check.isReplaced);
-  }
+  const overdraftFor = usePaymentOverdraft({
+    isOpen,
+    resetKey: target,
+    accountId,
+    getAmount: () => getValues("amount"),
+    revalidate: () => trigger("amount"),
+  });
 
   const rawAmount = watch("amount");
   const parsedAmount = parseFloat(rawAmount);
@@ -210,7 +207,7 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
       : null;
   const latestPaidAt =
     target && progress ? getPayments(target.expense.id, target.year, target.month).at(-1)?.createdAt : undefined;
-  const currentOverdraft = amountOverdraft(rawAmount, accountId);
+  const currentOverdraft = overdraftFor({ accountId, amount: rawAmount, paymentId: target?.paymentId });
   const receipt = useTransferInReceipt(transferInId, [accountId], currentOverdraft?.account.id);
   const buttonHint = paySheetHint({
     amount: parsedAmount,
@@ -280,7 +277,8 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
                   if (editProgress != null && !canPayPart(editProgress, n)) {
                     return "That covers the bill. Revert this payment and use Mark as paid.";
                   }
-                  return amountOverdraft(v, values.accountId)?.message ?? true;
+                  const overdraft = overdraftFor({ accountId: values.accountId, amount: v, paymentId: target?.paymentId });
+                  return overdraft?.message ?? true;
                 },
               }}
               render={({ field: { value, onChange, onBlur }, fieldState }) => (

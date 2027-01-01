@@ -82,4 +82,31 @@ assert.deepEqual(
   "legs and replaced rows on other accounts leave available alone",
 );
 
+// payCardBill's write-time shape: transfer -300, fee row -50 on the source, card leg +300 (buildTransferRows).
+// Checking holds 100. The two source rows must report the same available as the sheet's one combined -350.
+const cardAccounts = [...accounts, { id: "card", name: "Card", type: "credit" }];
+const runCard = (changes) => {
+  const overdraft = findOverdraft({
+    accounts: cardAccounts,
+    transactions: [txn("open", "checking", 100)],
+    changes,
+  });
+  assert.ok(overdraft, "the fixture must overdraw");
+  return [overdraft.shortfall, overdraftAvailable(overdraft, changes)];
+};
+assert.deepEqual(
+  runCard([
+    { accountId: "checking", amount: -300 },
+    { accountId: "checking", amount: -50 },
+    { accountId: "card", amount: 300 },
+  ]),
+  [250, 100],
+  "a card-bill payment's transfer and fee rows both count: has 100 of 350",
+);
+assert.deepEqual(
+  runCard([{ accountId: "checking", amount: -350 }]),
+  [250, 100],
+  "the sheet's single combined change reports the same shortfall and available",
+);
+
 console.log("overdraft-available-check passed");

@@ -241,6 +241,11 @@ export interface TransferInput {
   bill?: { year: number; month: number }; // card bill this pays, by due month (0-based); only for a credit-card To
 }
 
+export interface TCardBillPayment extends TransferInput {
+  bill: { year: number; month: number };
+  statementAmount?: number; // a typed statement to save with this payment; omitted = leave the bill's amount alone
+}
+
 // A saved transfer the Transfer form can fill itself from. Never carries a date: using one always transfers now.
 export interface TransferTemplate {
   id: string;

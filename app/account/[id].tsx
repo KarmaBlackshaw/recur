@@ -7,6 +7,7 @@ import dayjs from "dayjs";
 import { groupBy, orderBy } from "@/utils/collections";
 import { useAccounts } from "@/context/AccountContext";
 import { useExpenses } from "@/context/ExpenseContext";
+import { usePayFlow } from "@/context/PayFlowContext";
 import { useLoans } from "@/context/LoanContext";
 import { AppText } from "@/components/ui/AppText";
 import { AppLabel } from "@/components/ui/AppLabel";
@@ -16,7 +17,6 @@ import { openExpense } from "@/utils/expenses/openExpense";
 import { TransactionRow } from "@/components/accounts/TransactionRow";
 import { AdjustBalanceSheet, type AdjustBalanceSheetRef } from "@/components/accounts/AdjustBalanceSheet";
 import { AccountCard } from "@/components/accounts/AccountCard";
-import { CardBillSheet, type CardBillSheetRef } from "@/components/accounts/CardBillSheet";
 import { TransferSheet, type TransferSheetRef } from "@/components/accounts/TransferSheet";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { colors } from "@/constants/theme";
@@ -24,9 +24,11 @@ import { isBillTbd } from "@/utils/cardBills";
 import { nextOccurrence } from "@/utils/dateHelpers";
 import { payBillTarget } from "@/utils/accounts/payBillTarget";
 import { dueBillFor } from "@/utils/accounts/dueBillFor";
+import { isBillOverdue } from "@/utils/accounts/isBillOverdue";
 import { formatAmount } from "@/utils/formatAmount";
 import { reminderLabel } from "@/utils/reminders";
 import { useRefreshControl } from "@/utils/useRefreshControl";
+import { useToday } from "@/utils/useToday";
 import { alertFailure } from "@/utils/accounts/alertFailure";
 import { useRevertTransfer } from "@/utils/accounts/useRevertTransfer";
 import { useRevertLoan } from "@/utils/loans/useRevertLoan";
@@ -74,15 +76,17 @@ function billState(bill: CardBill) {
   return bill.paid > 0 ? `${formatAmount(bill.remaining)} left` : formatAmount(bill.remaining);
 }
 
-function CreditDetails({ account, balance, dueBill, onDueBillPress }: {
+function CreditDetails({ account, balance, dueBill, today, onDueBillPress }: {
   account: Account;
   balance: number;
   dueBill?: CardBill;
+  today: Date;
   onDueBillPress: () => void;
 }) {
   const available = account.creditLimit != null ? account.creditLimit - balance : null;
   const isActive = account.archivedAt == null;
-  const dueDate = account.dueDay != null ? dayjs(nextOccurrence(account.dueDay)).format("MMM D") : "";
+  const dueOn = dueBill?.dueDate ?? (account.dueDay != null ? nextOccurrence(account.dueDay, today) : undefined);
+  const dueDate = dueOn ? dayjs(dueOn).format("MMM D") : "";
 
   return (
     <View className="mx-5 mb-4 rounded-2xl px-4 py-2 bg-surface border border-border">
@@ -95,14 +99,16 @@ function CreditDetails({ account, balance, dueBill, onDueBillPress }: {
         />
       )}
       {account.statementDay != null && isActive && (
-        <AppDetailRow label="Next cut-off" value={dayjs(nextOccurrence(account.statementDay)).format("MMM D")} />
+        <AppDetailRow label="Next cut-off" value={dayjs(nextOccurrence(account.statementDay, today)).format("MMM D")} />
       )}
       {account.dueDay != null && isActive && (
         // Opens the bill from here too, so one set from Home (even to ₱0, which hides it there) stays editable.
         <AppDetailRow
           label="Payment due"
           value={dueBill ? `${dueDate} · ${billState(dueBill)}` : dueDate}
+          tone={dueBill && isBillOverdue(dueBill, today) ? "negative" : undefined}
           onPress={dueBill ? onDueBillPress : undefined}
+          testID="card-details-payment-due"
         />
       )}
       {account.statementDay != null && account.dueDay != null && isActive && (
@@ -122,8 +128,9 @@ export default function AccountDetailScreen() {
   const isArchived = account?.archivedAt != null;
   const isCredit = account?.type === "credit";
   const adjustRef = useRef<AdjustBalanceSheetRef>(null);
-  const billSheetRef = useRef<CardBillSheetRef>(null);
   const transferSheetRef = useRef<TransferSheetRef>(null);
+  const { openCardBillSheet } = usePayFlow();
+  const today = useToday();
   const revertTransfer = useRevertTransfer();
   const revertLoan = useRevertLoan();
   const hasPresentedAction = useRef(false);
@@ -132,12 +139,12 @@ export default function AccountDetailScreen() {
   const isTransferBlocked = !isArchived && !canTransfer;
 
   const payTarget = useMemo(
-    () => (account ? payBillTarget({ account, getCardBills: accounts.getCardBills, today: new Date() }) : undefined),
-    [accounts.getCardBills, account]
+    () => (account ? payBillTarget({ account, getCardBills: accounts.getCardBills, today }) : undefined),
+    [accounts.getCardBills, account, today]
   );
   const dueBill = useMemo(
-    () => (account ? dueBillFor({ account, getCardBills: accounts.getCardBills, today: new Date() }) : undefined),
-    [accounts.getCardBills, account]
+    () => (account ? dueBillFor({ account, getCardBills: accounts.getCardBills, today }) : undefined),
+    [accounts.getCardBills, account, today]
   );
 
   function openPayOrTransfer() {
@@ -145,7 +152,7 @@ export default function AccountDetailScreen() {
       return;
     }
     if (payTarget) {
-      billSheetRef.current?.present(payTarget);
+      openCardBillSheet(payTarget);
       return;
     }
     // With nothing owed, a card is paid ahead through the Transfer screen, which reads "Pay <card> bill" for a card.
@@ -333,7 +340,8 @@ export default function AccountDetailScreen() {
                 account={account}
                 balance={accounts.getBalance(account.id)}
                 dueBill={dueBill}
-                onDueBillPress={() => dueBill && billSheetRef.current?.present(dueBill)}
+                today={today}
+                onDueBillPress={() => dueBill && openCardBillSheet(dueBill)}
               />
             )}
             {isArchived && (
@@ -402,7 +410,6 @@ export default function AccountDetailScreen() {
       />
 
       <AdjustBalanceSheet ref={adjustRef} account={account} />
-      <CardBillSheet ref={billSheetRef} />
       <TransferSheet ref={transferSheetRef} />
     </SafeAreaView>
   );

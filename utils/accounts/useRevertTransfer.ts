@@ -1,6 +1,7 @@
 import { Alert } from "react-native";
 import { useAccounts } from "@/context/AccountContext";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { splitTransfer } from "@/utils/accounts/splitTransfer";
 
 export function useRevertTransfer() {
@@ -17,7 +18,7 @@ export function useRevertTransfer() {
       try {
         await accounts.reverseTransactions(rows.map(({ id }) => id));
       } catch (e) {
-        console.error("Revert transfer failed", e);
+        logFailure(e, "Revert transfer failed");
         alertFailure("Revert failed", e);
       }
     };

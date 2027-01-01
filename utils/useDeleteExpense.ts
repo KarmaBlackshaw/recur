@@ -5,6 +5,7 @@ import { useAccounts } from "@/context/AccountContext";
 import { useSnackbar } from "@/context/SnackbarContext";
 import dayjs from "dayjs";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { expenseTitle } from "@/utils/expenseHelpers";
 import { canEndInstallmentPlan } from "@/utils/expenses/installments/canEndInstallmentPlan";
 import { isInstallment } from "@/utils/expenses/installments/isInstallment";
@@ -63,7 +64,7 @@ export function useDeleteExpense() {
               snackbar.show({ message: `Plan ended at ${dayjs(new Date(endYear, endMonth, 1)).format("MMMM YYYY")}` });
               onEnded?.();
             } catch (e) {
-              console.error("End installment plan failed", e);
+              logFailure(e, "End installment plan failed");
               alertFailure("Couldn't end the plan", e);
             }
           },

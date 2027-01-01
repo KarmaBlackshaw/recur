@@ -24,6 +24,7 @@ import { TRANSFER_CATEGORY } from "@/constants/categories";
 import { colors } from "@/constants/theme";
 import { useDiscardGuard } from "@/utils/useDiscardGuard";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { customTransferNote } from "@/utils/accounts/customTransferNote";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { formatIncomeHint } from "@/utils/accounts/formatIncomeHint";
@@ -245,7 +246,7 @@ export default function TransferScreen() {
       allowLeave();
       router.back();
     } catch (e) {
-      console.error(isEditing ? "Update transfer failed" : "Transfer failed", e);
+      logFailure(e, isEditing ? "Update transfer failed" : "Transfer failed");
       alertFailure(isEditing ? "Save failed" : "Transfer failed", e);
     }
   });
@@ -302,7 +303,7 @@ export default function TransferScreen() {
               router.back();
             } catch (e) {
               setIsDeleting(false);
-              console.error("Delete transfer failed", e);
+              logFailure(e, "Delete transfer failed");
               alertFailure("Delete failed", e);
             }
           },

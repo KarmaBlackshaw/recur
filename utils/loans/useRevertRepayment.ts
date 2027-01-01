@@ -3,6 +3,7 @@ import dayjs from "dayjs";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { sumBy } from "@/utils/collections";
 import { repaymentLabels } from "@/utils/loans/repaymentLabels";
 import { revertRepaymentMessage } from "@/utils/loans/revertRepaymentMessage";
@@ -49,7 +50,7 @@ export function useRevertRepayment(): (repayment: TRepayment) => void {
       try {
         await loans.revertRepayment(repayment.id);
       } catch (e) {
-        console.error("Revert repayment failed", e);
+        logFailure(e, "Revert repayment failed");
         alertFailure("Revert failed", e);
       }
     };

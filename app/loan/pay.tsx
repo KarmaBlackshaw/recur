@@ -20,6 +20,7 @@ import { ShortfallCallout } from "@/components/accounts/ShortfallCallout";
 import { LoanSplitPreview } from "@/components/loans/LoanSplitPreview";
 import { PaymentCallout } from "@/components/loans/PaymentCallout";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
@@ -234,7 +235,7 @@ function PaymentForm({ choices, payment }: FormProps) {
       router.back();
     } catch (e) {
       setSavedSplit(undefined);
-      console.error(isEditing ? "Update payment failed" : "Record payment failed", e);
+      logFailure(e, isEditing ? "Update payment failed" : "Record payment failed");
       alertFailure(isEditing ? "Save failed" : "Payment failed", e);
     }
   });
@@ -262,7 +263,7 @@ function PaymentForm({ choices, payment }: FormProps) {
             allowLeave();
             router.back();
           } catch (e) {
-            console.error("Delete payment failed", e);
+            logFailure(e, "Delete payment failed");
             alertFailure("Delete failed", e);
           }
         },

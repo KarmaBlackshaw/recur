@@ -24,6 +24,7 @@ import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { sanitizeAmount } from "@/utils/amountInput";
 import { formatAmount } from "@/utils/formatAmount";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
@@ -266,7 +267,7 @@ export default function AddLoanScreen() {
       allowLeave();
       router.back();
     } catch (error) {
-      console.error(error);
+      logFailure(error);
       alertFailure("Save failed", error);
     }
   });
@@ -292,7 +293,7 @@ export default function AddLoanScreen() {
             allowLeave();
             router.dismissTo("/loans");
           } catch (error) {
-            console.error(error);
+            logFailure(error);
             alertFailure("Delete failed", error);
           }
         },

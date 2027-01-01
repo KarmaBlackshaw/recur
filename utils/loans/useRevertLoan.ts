@@ -2,6 +2,7 @@ import { Alert } from "react-native";
 import { useAccounts } from "@/context/AccountContext";
 import { useLoans } from "@/context/LoanContext";
 import { alertFailure } from "@/utils/accounts/alertFailure";
+import { logFailure } from "@/utils/accounts/logFailure";
 import { revertLoanMessage } from "@/utils/loans/revertLoanMessage";
 import { revertPaymentMessage } from "@/utils/loans/revertPaymentMessage";
 import type { AccountTransaction } from "@/types";
@@ -43,7 +44,7 @@ export function useRevertLoan() {
           await loans.revertLoan(loan.id);
         }
       } catch (e) {
-        console.error(isPayment ? "Revert payment failed" : "Revert loan failed", e);
+        logFailure(e, isPayment ? "Revert payment failed" : "Revert loan failed");
         alertFailure("Revert failed", e);
       }
     };

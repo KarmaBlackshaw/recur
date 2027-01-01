@@ -15,7 +15,9 @@ interface AppDetailRowProps {
   isBold?: boolean;
 }
 
-const ROW_CLASS = "flex-row items-center justify-between gap-4 py-1.5";
+// items-baseline puts the small label on the value's text baseline. The value wrapper below keeps
+// items-center for the chevron, and Yoga takes a View's baseline from its first child (the value text).
+const ROW_CLASS = "flex-row items-baseline justify-between gap-4 py-1.5";
 
 export function AppDetailRow({ label, value, tone = "neutral", onPress, testID, isBold = false }: AppDetailRowProps) {
   const content = (

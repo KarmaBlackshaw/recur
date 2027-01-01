@@ -64,7 +64,7 @@ export function PeriodNavigator({ unit = "month", year, month, onChange }: Props
         accessibilityValue={{ text: label }}
       >
         <Text
-          className={`text-[15px] tracking-wide font-['Quicksand_600SemiBold'] ${
+          className={`text-[15px] tracking-wide font-quicksand-semibold ${
             isCurrentPeriod ? "text-secondary" : "text-textSecondary"
           }`}
         >

@@ -7,6 +7,7 @@ import { hasCycleIn, getDueDateForMonth } from "@/utils/dateHelpers";
 import { isBillOverdue } from "@/utils/accounts/isBillOverdue";
 import { openCardBills } from "@/utils/cardBills";
 import type { BillProgress } from "@/utils/expenses/billProgress";
+import { isEmptyInstallmentCycle } from "@/utils/expenses/installments/isEmptyInstallmentCycle";
 import { monthKey } from "@/utils/monthKey";
 
 // How many months back an unpaid due or card bill stays in Overdue after its own month has ended.
@@ -58,21 +59,24 @@ export function computeDueBills({
     amount: b.remaining,
   }));
 
+  // An installment cycle with nothing left (paid off early, or the plan ended) is no bill.
+  const isDue = (e: Expense, y: number, m: number) =>
+    hasCycleIn(e, y, m) &&
+    getMonthStatus(e.id, y, m) === "unpaid" &&
+    !isEmptyInstallmentCycle(e, getBillProgress(e, y, m).left);
+
   // A missed due stays here after its month ends, and so does a card bill until it's paid.
   const overdueDues = range(OVERDUE_LOOKBACK_MONTHS + 1).flatMap((monthsBack) => {
     const at = dayjs(startOfToday).subtract(monthsBack, "month");
     const [y, m] = [at.year(), at.month()];
     return expenses
-      .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid" && getDueDateForMonth(e.dueDay, y, m) < startOfToday)
+      .filter((e) => isDue(e, y, m) && getDueDateForMonth(e.dueDay, y, m) < startOfToday)
       .map((e) => dueEntry(e, y, m));
   });
   const overdue: HomeEntry[] = [...overdueDues, ...openBills.filter((b) => isBillOverdue(b.bill, startOfToday))];
 
   const next = dayjs(startOfToday).add(1, "month").startOf("month");
-  const unpaidDues = (y: number, m: number) =>
-    expenses
-      .filter((e) => hasCycleIn(e, y, m) && getMonthStatus(e.id, y, m) === "unpaid")
-      .map((e) => dueEntry(e, y, m));
+  const unpaidDues = (y: number, m: number) => expenses.filter((e) => isDue(e, y, m)).map((e) => dueEntry(e, y, m));
   const upcoming: HomeEntry[] = [
     ...unpaidDues(year, month).filter((d) => d.effDate >= startOfToday),
     ...openBills.filter((b) => b.effDate >= startOfToday && dayjs(b.effDate).isSame(startOfToday, "month")),

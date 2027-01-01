@@ -1,4 +1,5 @@
 import type { Expense, Status } from "@/types";
+import { MIN_PLAN_MONTHS } from "@/utils/expenses/installments/planMonthBounds";
 import {
   isBoolean,
   isDayOfMonth,
@@ -38,6 +39,8 @@ export function parseExpense(value: unknown): Expense | null {
     endYear,
     endMonth,
     accountId,
+    installmentMonths,
+    installmentTotal,
   } = value;
   if (
     !isString(id) ||
@@ -60,7 +63,9 @@ export function parseExpense(value: unknown): Expense | null {
     !isOptional(startMonth, isMonthIndex) ||
     !isOptional(endYear, isInteger) ||
     !isOptional(endMonth, isMonthIndex) ||
-    !isOptional(accountId, isString)
+    !isOptional(accountId, isString) ||
+    !isOptional(installmentMonths, (v): v is number => isInteger(v) && v >= MIN_PLAN_MONTHS) ||
+    !isOptional(installmentTotal, (v): v is number => isFiniteNumber(v) && v > 0)
   ) {
     return null;
   }
@@ -82,6 +87,8 @@ export function parseExpense(value: unknown): Expense | null {
     endYear: endYear ?? null,
     endMonth: endMonth ?? null,
     accountId: accountId ?? null,
+    installmentMonths: installmentMonths ?? null,
+    installmentTotal: installmentTotal ?? null,
   };
   return row;
 }

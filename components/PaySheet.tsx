@@ -20,6 +20,8 @@ import { stampPickedDay } from "@/utils/dates/stampPickedDay";
 import { expenseTitle } from "@/utils/expenseHelpers";
 import { billProgress, canPayPart } from "@/utils/expenses/billProgress";
 import { formatAmount } from "@/utils/formatAmount";
+import { installmentChargeAt } from "@/utils/expenses/installments/installmentChargeAt";
+import { installmentCard, installmentPayAccountId } from "@/utils/expenses/installments/installmentPayAccountId";
 import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
 import { usePaymentOverdraft } from "@/utils/accounts/usePaymentOverdraft";
@@ -128,7 +130,7 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
         openSheet({ ...next, paymentId: editing.id }, nextFooter, {
           amount: Math.abs(editing.amount).toFixed(2),
           paidAt: editing.createdAt,
-          accountId: editing.accountId,
+          accountId: installmentPayAccountId(expense, editing.accountId, activeAccounts),
         });
         return;
       }
@@ -138,11 +140,11 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
       const paidAt = isPaid
         ? getMonthPaidAt(expense.id, year, month) ??
           dayjs(getDueDateForMonth(expense.dueDay, year, month)).endOf("day").toISOString()
-        : new Date().toISOString();
+        : installmentChargeAt(installmentCard(expense, activeAccounts), year, month, new Date());
       openSheet({ ...next, paymentId: undefined }, nextFooter, {
         amount: amount != null ? amount.toFixed(2) : "",
         paidAt,
-        accountId: payFromAccountId(expense, activeAccounts),
+        accountId: installmentPayAccountId(expense, undefined, activeAccounts),
       });
     },
     restore: (draft) => {
@@ -159,10 +161,16 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
       const isAccountActive = activeAccounts.some((a) => a.id === draft.values.accountId);
       openSheet({ ...draft.target, expense: fresh }, draft.footer, {
         ...draft.values,
-        accountId: isAccountActive ? draft.values.accountId : payFromAccountId(fresh, activeAccounts),
+        accountId: installmentPayAccountId(
+          fresh,
+          isAccountActive ? draft.values.accountId : payFromAccountId(fresh, activeAccounts),
+          activeAccounts
+        ),
       });
     },
   }));
+
+  const planCard = target ? installmentCard(target.expense, activeAccounts) ?? null : null;
 
   const submit = (mode: PayConfirmation["mode"]) =>
     handleSubmit((values) => {
@@ -172,13 +180,14 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
       const payment: PayConfirmation = {
         amount: parseFloat(values.amount),
         paidAt: values.paidAt,
-        accountId: values.accountId,
+        accountId: planCard?.id ?? values.accountId,
         mode,
       };
       sheetRef.current?.dismiss(() => onConfirm(target, payment));
     });
 
-  const accountId = watch("accountId");
+  const watchedAccountId = watch("accountId");
+  const accountId = planCard?.id ?? watchedAccountId;
 
   const overdraftFor = usePaymentOverdraft({
     isOpen,
@@ -264,7 +273,19 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
                 />
               )}
             />
-            <AppSelectField label="Pay from" value={accountName} onPress={() => accountSheetRef.current?.present()} />
+            {planCard ? (
+              <View testID="pay-from-locked">
+                <AppSelectField
+                  label="Pay from"
+                  value={accountName}
+                  onPress={() => accountSheetRef.current?.present()}
+                  isLocked
+                  lockedCaption={`Installments charge ${planCard.name}`}
+                />
+              </View>
+            ) : (
+              <AppSelectField label="Pay from" value={accountName} onPress={() => accountSheetRef.current?.present()} />
+            )}
             <Controller
               control={control}
               name="amount"
@@ -277,7 +298,7 @@ export const PaySheet = forwardRef<PaySheetRef, Props>(function PaySheet(
                   if (editProgress != null && !canPayPart(editProgress, n)) {
                     return "That covers the bill. Revert this payment and use Mark as paid.";
                   }
-                  const overdraft = overdraftFor({ accountId: values.accountId, amount: v, paymentId: target?.paymentId });
+                  const overdraft = overdraftFor({ accountId: planCard?.id ?? values.accountId, amount: v, paymentId: target?.paymentId });
                   return overdraft?.message ?? true;
                 },
               }}

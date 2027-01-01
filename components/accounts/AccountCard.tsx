@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, TouchableOpacity, type AccessibilityActionEvent } from "react-native";
+import { View, Text, TouchableOpacity, Platform, type AccessibilityActionEvent } from "react-native";
 import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import Animated, { FadeInDown, useReducedMotion } from "react-native-reanimated";
@@ -7,6 +7,8 @@ import dayjs from "dayjs";
 import { AppText } from "@/components/ui/AppText";
 import { AccountLogo } from "@/components/accounts/AccountLogo";
 import { useAccounts } from "@/context/AccountContext";
+import { useExpenses } from "@/context/ExpenseContext";
+import { creditBarSegments } from "@/utils/accounts/creditBarSegments";
 import { nextOccurrence } from "@/utils/dateHelpers";
 import { formatAmount } from "@/utils/formatAmount";
 import { signedAmount } from "@/utils/signedAmount";
@@ -59,6 +61,7 @@ export function AccountCard({
   isAmountHidden = false,
 }: Props) {
   const { getBalance, interestEstimate } = useAccounts();
+  const { getUnbilledHold } = useExpenses();
   const isReducedMotion = useReducedMotion();
   const meta = TYPE_META[account.type];
   const isPreview = previewBalance != null;
@@ -74,9 +77,12 @@ export function AccountCard({
 
   const interest = account.type === "debit" && !isPreview ? interestEstimate(account) : null;
   const limit = isCredit ? account.creditLimit : null;
-  const available = limit != null ? limit - balance : 0;
-  const isOverLimit = limit != null && available < 0;
-  const utilization = limit ? Math.min(Math.max(balance / limit, 0), 1) : isOverLimit ? 1 : 0;
+  // A preview has no plans yet, so only a saved card carries a hold.
+  const hold = isCredit && !isPreview ? getUnbilledHold(account.id) : 0;
+  const bar = limit != null ? creditBarSegments({ balance, hold, limit }) : null;
+  const available = bar?.available ?? 0;
+  const isOverLimit = bar?.isOverLimit ?? false;
+  const usedRatio = bar?.usedRatio ?? 0;
   const isArchived = account.archivedAt != null;
   // Archived cards have no bills, so no due date either.
   const dueDate = isCredit && account.dueDay != null && !isArchived ? dayjs(nextOccurrence(account.dueDay)) : null;
@@ -143,11 +149,15 @@ export function AccountCard({
         className={`grow rounded-3xl overflow-hidden justify-between ${isCompact ? "p-3" : "min-h-[164px] p-4"} ${borderClass}`}
         style={{ backgroundColor: account.color ?? DEFAULT_CARD_COLOR }}
       >
-        {/* NativeWind has no gradient classes on native, so the sheen is an RN background image. */}
+        {/* Web uses NativeWind's `web:` gradient classes; native uses `experimental_backgroundImage`. */}
         <View
           pointerEvents="none"
-          className="absolute inset-0"
-          style={{ experimental_backgroundImage: "linear-gradient(rgba(255,255,255,0.14), rgba(0,0,0,0.3))" }}
+          className="absolute inset-0 web:bg-gradient-to-b web:from-white/[0.14] web:to-black/30"
+          style={
+            Platform.OS === "web"
+              ? undefined
+              : { experimental_backgroundImage: "linear-gradient(rgba(255,255,255,0.14), rgba(0,0,0,0.3))" }
+          }
         />
 
         <View>
@@ -165,14 +175,21 @@ export function AccountCard({
               {!isCompact && (
                 <View className="flex-row items-center gap-2">
                   <AppText variant="overline" className="text-white/75">Used credit</AppText>
-                  <View className="flex-1 h-1.5 rounded-full bg-white/25 overflow-hidden">
-                    <View className="h-full rounded-full bg-white" style={{ width: `${utilization * 100}%` }} />
+                  <View className="flex-1 flex-row h-1.5 rounded-full bg-white/25 overflow-hidden border-0">
+                    <View
+                      testID="credit-bar-owed"
+                      className={`h-full bg-white ${bar != null && bar.held > 0 ? "" : "rounded-full"}`}
+                      style={{ width: `${(bar?.owed ?? 0) * 100}%` }}
+                    />
+                    {bar != null && bar.held > 0 && (
+                      <View testID="credit-bar-held" className="h-full bg-white/55" style={{ width: `${bar.held * 100}%` }} />
+                    )}
                   </View>
                 </View>
               )}
               <View className="flex-row items-center justify-between gap-2">
                 <AppText variant="meta" className="text-white/75" numberOfLines={1}>
-                  {isOverLimit ? "Over limit" : isAmountHidden ? "••% used" : `${Math.round(utilization * 100)}% used`}
+                  {isOverLimit ? "Over limit" : isAmountHidden ? "••% used" : `${Math.round(usedRatio * 100)}% used`}
                 </AppText>
                 <AppText variant="meta" className="text-white/75" numberOfLines={1}>
                   {isOverLimit ? `${shown(wholeAmount(-available))} over` : `${shown(wholeAmount(available))} left`}

@@ -4,35 +4,40 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import dayjs from "dayjs";
-import { useExpenses } from "@/context/ExpenseContext";
+import { useExpenses, type UndoMonth } from "@/context/ExpenseContext";
 import { useAccounts } from "@/context/AccountContext";
 import { usePayFlow } from "@/context/PayFlowContext";
+import { useSnackbar } from "@/context/SnackbarContext";
+import { BillMonthPanel, startOfPlan } from "@/components/expenses/BillMonthPanel";
+import { InstallmentHero } from "@/components/expenses/InstallmentHero";
+import { InstallmentScheduleList } from "@/components/expenses/InstallmentScheduleList";
+import { PayOffInstallmentSheet, type PayOffInstallmentSheetRef } from "@/components/expenses/PayOffInstallmentSheet";
 import { AppButton } from "@/components/ui/AppButton";
 import { AppDetailRow } from "@/components/ui/AppDetailRow";
 import { AppFormHeader } from "@/components/ui/AppFormHeader";
 import { AppLabel } from "@/components/ui/AppLabel";
 import { AppListRow, type RowTone } from "@/components/ui/AppListRow";
-import { SwipeableRow } from "@/components/ui/SwipeableRow";
 import { AppText } from "@/components/ui/AppText";
-import { AppHeroAmount } from "@/components/ui/AppHeroAmount";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { colors } from "@/constants/theme";
 import {
   cycleStateOn,
   formatDaysLate,
-  formatDueDate,
   formatMonth,
   formatOrdinal,
   getDueDateForMonth,
   hasCycleIn,
   isOverdueOn,
   nextCycleDueDate,
-  type CycleState,
 } from "@/utils/dateHelpers";
 import { formatAmount } from "@/utils/formatAmount";
 import { expenseTitle } from "@/utils/expenseHelpers";
 import { useDeleteExpense } from "@/utils/useDeleteExpense";
+import { useToday } from "@/utils/useToday";
 import { formatBillAmount } from "@/utils/expenses/formatBillAmount";
+import { installmentChargeDate } from "@/utils/expenses/installments/installmentChargeDate";
+import { isInstallment } from "@/utils/expenses/installments/isInstallment";
+import { payoffTargetCycle } from "@/utils/expenses/installments/payoffTargetCycle";
 import { reminderLabel } from "@/utils/reminders";
 import type { Expense, FeatherIconName } from "@/types";
 
@@ -49,15 +54,6 @@ function parseNumberParam(value?: string): number | null {
   }
   const parsed = parseInt(value, 10);
   return isNaN(parsed) ? null : parsed;
-}
-
-// Bills saved before start months existed begin in the month they were created.
-function startOfPlan(expense: Expense): Cycle {
-  if (expense.startYear != null && expense.startMonth != null) {
-    return { year: expense.startYear, month: expense.startMonth };
-  }
-  const created = dayjs(expense.createdAt);
-  return { year: created.year(), month: created.month() };
 }
 
 // This month when it has a bill, else the next month that does.
@@ -91,19 +87,26 @@ function historyOf(expense: Expense): Cycle[] {
   return cycles;
 }
 
-// "Due today", "Due in 4 days", "Due Nov 30".
-function dueLabel(due: Date): string {
-  const when = formatDueDate(due);
-  return `Due ${when === "Today" || when === "Tomorrow" ? when.toLowerCase() : when}`;
-}
-
 export default function BillScreen() {
   const params = useLocalSearchParams<{ id: string; year?: string; month?: string; action?: string }>();
-  const { expenses, loading, getMonthStatus, getMonthPaidAt, getDisplayAmount, getBillProgress } = useExpenses();
-  const { accounts, nameOf, getPayments, isCardAccount } = useAccounts();
+  const {
+    expenses,
+    loading,
+    getMonthStatus,
+    getMonthPaidAt,
+    getDisplayAmount,
+    getBillProgress,
+    installmentLedger,
+    getInstallmentProgress,
+    getInstallmentSchedule,
+    isPlanPaidOffEarly,
+  } = useExpenses();
+  const { accounts, isCardAccount } = useAccounts();
   const payFlow = usePayFlow();
+  const snackbar = useSnackbar();
   const confirmDelete = useDeleteExpense();
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const payOffRef = useRef<PayOffInstallmentSheetRef>(null);
   const hasHandledAction = useRef(false);
   const [pickedCycle, setPickedCycle] = useState<Cycle | null>(null);
 
@@ -115,7 +118,12 @@ export default function BillScreen() {
     ? pickedCycle ??
       (yearParam != null && monthParam != null ? { year: yearParam, month: monthParam } : defaultCycle(expense))
     : null;
-  const history = useMemo(() => (expense && !isOneOff ? historyOf(expense) : []), [expense, isOneOff]);
+  const isInstallmentPlan = expense != null && isInstallment(expense);
+  const history = useMemo(
+    () => (expense && !isOneOff && !isInstallmentPlan ? historyOf(expense) : []),
+    [expense, isOneOff, isInstallmentPlan]
+  );
+  const today = useToday();
 
   // One-offs have no months to show; their editor is their screen.
   useEffect(() => {
@@ -156,42 +164,95 @@ export default function BillScreen() {
 
   const { year, month } = cycle;
   const title = expenseTitle(expense);
-  const accountName = accounts.find((a) => a.id === expense.accountId)?.name;
-  const subtitle = [title === expense.category ? null : expense.category, accountName].filter(Boolean).join(" · ");
+  const card = accounts.find((a) => a.id === expense.accountId);
+  const subtitle = [title === expense.category ? null : expense.category, card?.name].filter(Boolean).join(" · ");
   const isCardPaid = isCardAccount(expense.accountId);
   const start = startOfPlan(expense);
+  const endsText = expense.endYear != null ? formatMonth(expense.endYear, expense.endMonth ?? 0) : "No end month";
 
-  const cycleState = cycleStateOn(expense, year, month);
-  const isDue = cycleState === "active";
-  const due = getDueDateForMonth(expense.dueDay, year, month);
-  const isPaid = getMonthStatus(expense.id, year, month) === "paid";
-  const isLate = isDue && !isPaid && isOverdueOn(expense.dueDay, year, month);
-  const amount = getDisplayAmount(expense, year, month);
-  const payments = getPayments(expense.id, year, month);
-  const progress = getBillProgress(expense, year, month);
-  const isPartPaid = isDue && !isPaid && progress.paid > 0;
-  const hasSharedAccount = payments.every((p) => p.accountId === payments[0]?.accountId);
-  const paidFrom =
-    payments.length > 0 && hasSharedAccount ? accounts.find((a) => a.id === payments[0]?.accountId)?.name : undefined;
-  const amountText = formatBillAmount(isPartPaid ? progress.left : amount);
-  const isSplitPaid = isPaid && payments.length >= 2;
-  const hasPaymentsList = isDue && (isPaid ? payments.length >= 2 : payments.length >= 1);
-  const notDueText: Record<Exclude<CycleState, "active">, string> = {
-    "off-cycle": "Not due this month",
-    "not-started": `Starts ${formatMonth(start.year, start.month)}`,
-    ended: expense.endYear != null ? `Ended ${formatMonth(expense.endYear, expense.endMonth ?? 0)}` : "Ended",
-  };
-  const statusText =
-    cycleState !== "active"
-      ? notDueText[cycleState]
-      : isPaid
-        ? `Paid ${dayjs(getMonthPaidAt(expense.id, year, month) ?? due).format("MMM D")}${paidFrom ? ` from ${paidFrom}` : ""}`
-        : isPartPaid
-          ? `${formatAmount(progress.paid)} paid · ${isLate ? formatDaysLate(due) : `due ${dayjs(due).format("MMM D")}`}`
-          : isLate
-            ? `${formatDaysLate(due)} · due ${dayjs(due).format("MMM D")}`
-            : dueLabel(due);
-  const overline = `${dayjs(new Date(year, month, 1)).format("MMMM YYYY")} bill`;
+  const header = (
+    <AppFormHeader
+      title={title}
+      subtitle={subtitle || undefined}
+      right={
+        <TouchableOpacity
+          onPress={() => router.push({ pathname: "/expense/add", params: { id: expense.id, year, month } })}
+          className="w-11 h-11 items-center justify-center"
+          accessibilityRole="button"
+          accessibilityLabel="Edit bill"
+        >
+          <Feather name="edit-2" size={20} color={colors.secondary} />
+        </TouchableOpacity>
+      }
+    />
+  );
+
+  if (isInstallment(expense)) {
+    const progress = getInstallmentProgress(expense);
+    const schedule = getInstallmentSchedule(expense);
+    const isPaidOffEarly = isPlanPaidOffEarly(expense);
+    const isActiveCard = card != null && card.type === "credit" && card.archivedAt == null;
+    const next = progress.nextUnbilled;
+    const nextCharge = next
+      ? {
+          amount: next.amount ?? 0,
+          chargeDate: installmentChargeDate(card, next.year, next.month),
+          billMonth: { year: next.year, month: next.month },
+        }
+      : null;
+    const canPayOff =
+      isActiveCard &&
+      progress.remainingAmount > 0 &&
+      payoffTargetCycle(schedule, installmentLedger, expense.id) != null;
+    const firstAmount = schedule[0]?.amount;
+
+    const handlePaidOff = (undo: UndoMonth, amount: number) => {
+      snackbar.show({
+        message: `Billed ${formatAmount(amount)} to ${card?.name ?? "the card"}`,
+        actionLabel: "Undo",
+        onAction: undo,
+      });
+    };
+
+    return (
+      <SafeAreaView className="flex-1 bg-background">
+        {header}
+
+        <ScrollView ref={scrollRef} contentContainerClassName="pb-12" showsVerticalScrollIndicator={false}>
+          <InstallmentHero
+            expense={expense}
+            progress={progress}
+            isPaidOffEarly={isPaidOffEarly}
+            nextCharge={nextCharge}
+            onPayOff={canPayOff ? () => payOffRef.current?.present() : undefined}
+          />
+
+          <View className="mt-3 px-5">
+            <AppDetailRow label="Card" value={card?.name ?? "Deleted card"} />
+            <AppDetailRow label="Total" value={formatAmount(expense.installmentTotal)} />
+            <AppDetailRow label="Monthly" value={formatBillAmount(expense.amount)} />
+            {firstAmount != null && firstAmount !== expense.amount && (
+              <AppDetailRow label="First month" value={formatAmount(firstAmount)} />
+            )}
+            <AppDetailRow label="First bill" value={formatMonth(start.year, start.month)} />
+            <AppDetailRow label="Last bill" value={endsText} />
+          </View>
+
+          <InstallmentScheduleList expense={expense} schedule={schedule} card={card} today={today} />
+
+          <AppButton
+            testID="installment-delete"
+            label="Delete expense"
+            variant="destructive"
+            className="mx-5 mt-8"
+            onPress={() => confirmDelete(expense, year, month, () => router.back())}
+          />
+        </ScrollView>
+
+        <PayOffInstallmentSheet ref={payOffRef} expense={expense} onPaidOff={handlePaidOff} />
+      </SafeAreaView>
+    );
+  }
 
   const yearlyDue = dayjs(getDueDateForMonth(expense.dueDay, start.year, start.month));
   const repeatsText =
@@ -201,7 +262,6 @@ export default function BillScreen() {
   const planAmountText = expense.isVariable
     ? "Changes each month"
     : formatBillAmount(expense.amount);
-  const endsText = expense.endYear != null ? formatMonth(expense.endYear, expense.endMonth ?? 0) : "No end month";
 
   function selectCycle(next: Cycle) {
     setPickedCycle(next);
@@ -250,85 +310,10 @@ export default function BillScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-background">
-      <AppFormHeader
-        title={title}
-        subtitle={subtitle || undefined}
-        right={
-          <TouchableOpacity
-            onPress={() => router.push({ pathname: "/expense/add", params: { id: expense.id, year, month } })}
-            className="w-11 h-11 items-center justify-center"
-            accessibilityRole="button"
-            accessibilityLabel="Edit bill"
-          >
-            <Feather name="edit-2" size={20} color={colors.secondary} />
-          </TouchableOpacity>
-        }
-      />
+      {header}
 
       <ScrollView ref={scrollRef} contentContainerClassName="pb-12" showsVerticalScrollIndicator={false}>
-        <View
-          className={`mx-5 mt-3 rounded-2xl border p-5 ${isLate ? "bg-overdue/[0.06] border-overdue/30" : "bg-surface border-border"}`}
-        >
-          <View accessible accessibilityLabel={`${overline}, ${amountText}, ${statusText}`}>
-            <AppText variant="overline">{overline}</AppText>
-            <AppHeroAmount value={amountText} tone={isDue ? "neutral" : "muted"} className="mt-1" />
-            <AppText variant="meta" className={`mt-1 ${isLate ? "text-overdue" : ""}`}>
-              {statusText}
-            </AppText>
-          </View>
-          {isDue &&
-            (isSplitPaid ? (
-              <AppButton
-                label="Mark unpaid"
-                variant="ghost"
-                className="mt-4"
-                onPress={() => payFlow.unpay(expense, year, month)}
-              />
-            ) : isPaid ? (
-              <View className="flex-row gap-3 mt-4">
-                <AppButton
-                  label="Edit payment"
-                  variant="tonal"
-                  className="flex-1"
-                  onPress={() => payFlow.openPaySheet(expense, year, month)}
-                />
-                <AppButton
-                  label="Mark unpaid"
-                  variant="ghost"
-                  className="flex-1"
-                  onPress={() => payFlow.unpay(expense, year, month)}
-                />
-              </View>
-            ) : (
-              <AppButton label="Mark paid" className="mt-4" onPress={() => payFlow.openPaySheet(expense, year, month)} />
-            ))}
-        </View>
-
-        {hasPaymentsList && (
-          <>
-            <AppLabel className="px-5 mt-4">Payments</AppLabel>
-            {payments.map((row) => {
-              const rowDate = dayjs(row.createdAt).format("MMM D, YYYY");
-              const rowAccount = nameOf(row.accountId);
-              const rowAmountText = formatAmount(Math.abs(row.amount));
-              return (
-                <SwipeableRow
-                  key={row.id}
-                  rightAction={{ label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: () => payFlow.revertPayment(expense, row) }}
-                >
-                  <AppListRow
-                    icon="check-circle"
-                    title={rowDate}
-                    meta={rowAccount}
-                    amount={rowAmountText}
-                    onPress={() => payFlow.openPaymentSheet(expense, row)}
-                    accessibilityLabel={`${rowDate}, ${rowAccount}, ${rowAmountText}`}
-                  />
-                </SwipeableRow>
-              );
-            })}
-          </>
-        )}
+        <BillMonthPanel expense={expense} year={year} month={month} />
 
         <View className="mt-3 px-5">
           <AppDetailRow label="Repeats" value={repeatsText} />

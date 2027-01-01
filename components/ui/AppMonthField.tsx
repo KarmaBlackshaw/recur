@@ -11,9 +11,12 @@ interface Props {
   minimumMonth?: Date;
   caption?: string;
   error?: string;
+  // Read-only: the field ignores presses and shows a lock glyph.
+  isLocked?: boolean;
+  lockedCaption?: string;
 }
 
-export function AppMonthField({ label, value, onChange, minimumMonth, caption, error }: Props) {
+export function AppMonthField({ label, value, onChange, minimumMonth, caption, error, isLocked, lockedCaption }: Props) {
   const sheetRef = useRef<MonthPickerSheetRef>(null);
   const month = dayjs(value);
   return (
@@ -25,6 +28,8 @@ export function AppMonthField({ label, value, onChange, minimumMonth, caption, e
         onPress={() => sheetRef.current?.present()}
         caption={caption}
         error={error}
+        isLocked={isLocked}
+        lockedCaption={lockedCaption}
         accessibilityLabel={`${label}, ${month.format("MMMM YYYY")}`}
         accessibilityHint="Opens a month picker"
       />

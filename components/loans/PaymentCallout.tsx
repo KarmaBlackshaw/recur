@@ -40,17 +40,15 @@ export function PaymentCallout({ tone, title, subtitle, testID }: Props) {
     <Animated.View
       entering={isReducedMotion ? undefined : FadeIn.duration(150)}
       exiting={isReducedMotion ? undefined : FadeOut.duration(150)}
+      className={`flex-row items-center gap-3 rounded-xl border ${box} px-4 py-3 mt-1 mb-1`}
       testID={testID}
     >
-      {/* NativeWind drops className on a reanimated view on web, so the look lives on a plain inner View. */}
-      <View className={`flex-row items-center gap-3 rounded-xl border ${box} px-4 py-3 mt-1 mb-1`}>
-        <Feather name={icon} size={18} color={color} />
-        <View className="flex-1">
-          <AppText variant="body-bold" className={titleClass} testID={testID ? `${testID}-title` : undefined}>
-            {title}
-          </AppText>
-          <AppText variant="meta">{subtitle}</AppText>
-        </View>
+      <Feather name={icon} size={18} color={color} />
+      <View className="flex-1">
+        <AppText variant="body-bold" className={titleClass} testID={testID ? `${testID}-title` : undefined}>
+          {title}
+        </AppText>
+        <AppText variant="meta">{subtitle}</AppText>
       </View>
     </Animated.View>
   );

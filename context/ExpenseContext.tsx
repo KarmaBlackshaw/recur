@@ -12,21 +12,40 @@ import { useAsyncEffect } from "@/utils/useAsyncEffect";
 import { useMemoizedFn } from "@/utils/useMemoizedFn";
 import { keyBy, sortBy, sumBy } from "@/utils/collections";
 import { round } from "@/utils/round";
-import type { AccountTransaction, Expense, Status, MonthStatus, HomeBandSlot } from "@/types";
-import { getAll as getAllExpenses, newExpense } from "@/db/expenses";
+import { formatAmount } from "@/utils/formatAmount";
+import dayjs from "dayjs";
+import type { AccountTransaction, Account, Expense, Status, MonthStatus, HomeBandSlot } from "@/types";
+import { getAll as getAllExpenses, newExpense, planFieldsForUpdate } from "@/db/expenses";
 import { getPreference, setPreference } from "@/db/preferences";
 import { getAll as getAllMonths } from "@/db/expenseMonths";
-import { editExpense, insertExpense, removeExpense, setMonthState, type TMonthAmount } from "@/db/expenseWrites";
+import { editExpense, insertExpense, removeExpense, setMonthState, setPlanState, type TMonthAmount } from "@/db/expenseWrites";
 import { monthKey, parseMonthKey } from "@/utils/monthKey";
 import { scheduleAllNotifications, cancelAllNotifications, getExpenseReminders, getUnpaidBillReminders } from '@/utils/notifications';
 import { useAccounts, type PaymentInput, type TLedgerPlan } from "@/context/AccountContext";
-import { payFromAccountId } from "@/utils/accounts/payFromAccountId";
 import { billProgress, canPayPart, type BillProgress } from "@/utils/expenses/billProgress";
 import { billProgressOf } from "@/utils/expenses/billProgressOf";
-import { displayAmountOf, type MonthLedger } from "@/utils/expenses/displayAmountOf";
+import { displayAmountOf } from "@/utils/expenses/displayAmountOf";
+import { canEndInstallmentPlan } from "@/utils/expenses/installments/canEndInstallmentPlan";
+import { endPlanColumns } from "@/utils/expenses/installments/endPlanColumns";
+import { installmentChargeAt } from "@/utils/expenses/installments/installmentChargeAt";
+import { installmentCard, installmentPayAccountId } from "@/utils/expenses/installments/installmentPayAccountId";
+import { installmentRevision, type TPlanColumns } from "@/utils/expenses/installments/installmentRevision";
+import { isInstallment } from "@/utils/expenses/installments/isInstallment";
+import { isPaidOffEarly } from "@/utils/expenses/installments/isPaidOffEarly";
+import { payoffDateBounds } from "@/utils/expenses/installments/payoffDateBounds";
+import { planPayoff, type TPlanWrite } from "@/utils/expenses/installments/planPayoff";
+import { planReopen } from "@/utils/expenses/installments/planReopen";
+import { unbilledInstallmentHolds } from "@/utils/expenses/installments/unbilledInstallmentHolds";
 import { monthMaps } from "@/utils/expenses/monthMaps";
 import { monthStatusOf } from "@/utils/expenses/monthStatusOf";
+import { payMonthAmount } from "@/utils/expenses/payMonthAmount";
 import { BillPaymentError } from "@/utils/expenses/BillPaymentError";
+import { installmentProgress, type InstallmentProgress } from "@/utils/expenses/installments/installmentProgress";
+import {
+  installmentSchedule,
+  type InstallmentCycle,
+  type InstallmentLedger,
+} from "@/utils/expenses/installments/installmentSchedule";
 import { monthPaidAtOf } from "@/utils/expenses/monthPaidAtOf";
 import { variableMonthEdit } from "@/utils/expenses/variableMonthEdit";
 
@@ -57,6 +76,35 @@ export interface PayDetails {
 
 // Puts a month back exactly as it was before a write, all its payment transactions included.
 export type UndoMonth = () => Promise<void>;
+
+const PLAN_CHANGED = "This plan changed. Check it and try again.";
+
+// The five plan columns a plan-level write sets, in the canonical form `planFieldsForUpdate` gives them, so the DB row
+// and the in-memory expense get the same values.
+function canonicalPlanColumns(expense: Expense, columns: TPlanColumns): TPlanColumns {
+  const { endYear, endMonth, installmentMonths, installmentTotal } = planFieldsForUpdate(null, { ...expense, ...columns });
+  return { endYear, endMonth, installmentMonths, installmentTotal, amount: columns.amount };
+}
+
+function planColumnsOf(expense: Expense): TPlanColumns {
+  return {
+    endYear: expense.endYear ?? null,
+    endMonth: expense.endMonth ?? null,
+    installmentMonths: expense.installmentMonths ?? null,
+    installmentTotal: expense.installmentTotal ?? null,
+    amount: expense.amount,
+  };
+}
+
+function isSamePlan(a: TPlanColumns, b: TPlanColumns): boolean {
+  return (
+    a.endYear === b.endYear &&
+    a.endMonth === b.endMonth &&
+    a.installmentMonths === b.installmentMonths &&
+    a.installmentTotal === b.installmentTotal &&
+    a.amount === b.amount
+  );
+}
 
 type Action =
   | { type: "LOAD"; payload: Expense[] }
@@ -153,12 +201,21 @@ interface ExpenseContextValue {
   getBillProgress: (expense: Expense, year: number, month: number) => BillProgress;
   resolveAmount: (expense: Expense, year: number, month: number) => number;
   getMonthPaidAt: (id: string, year: number, month: number) => string | null;
+  // What a card's installment plans still have to bill. Lowers the card's available credit, never its balance.
+  getUnbilledHold: (accountId: string) => number;
   // Recurring months only. All throw when the write fails (the month is left as it was).
   payMonth: (id: string, year: number, month: number, details?: PayDetails) => Promise<UndoMonth>;
   payPart: (id: string, year: number, month: number, details: PayDetails & { amount: number }) => Promise<UndoMonth>;
   updatePayment: (paymentId: string, details: { amount: number; paidAt: string; accountId: string }) => Promise<UndoMonth>;
   revertPayment: (paymentId: string) => Promise<UndoMonth>;
   unpayMonth: (id: string, year: number, month: number) => Promise<UndoMonth>;
+  // Installment plans: the ledger the planners read, a plan's progress and schedule, and the two plan-level writes.
+  installmentLedger: InstallmentLedger;
+  getInstallmentProgress: (expense: Expense) => InstallmentProgress;
+  getInstallmentSchedule: (expense: Expense) => InstallmentCycle[];
+  isPlanPaidOffEarly: (expense: Expense) => boolean;
+  payOffInstallment: (id: string, details: { amount: number; paidAt: string }) => Promise<UndoMonth>;
+  endInstallmentPlan: (id: string) => Promise<{ endYear: number; endMonth: number }>;
   reloadAll: () => Promise<void>;
   rescheduleNotifications: () => void;
 }
@@ -276,8 +333,27 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     ],
   });
 
+  // A plan's five columns from its total and months: the end its last cycle falls in, and the monthly amount that
+  // splits what the frozen months left.
+  const revisedFields = (existing: Expense | null, fields: Omit<Expense, "id" | "createdAt">): Omit<Expense, "id" | "createdAt"> => {
+    if (!isInstallment(fields)) {
+      return fields;
+    }
+    const now = dayjs();
+    return {
+      ...fields,
+      ...installmentRevision(existing, installmentLedger, {
+        total: fields.installmentTotal,
+        months: fields.installmentMonths,
+        startYear: fields.startYear ?? existing?.startYear ?? now.year(),
+        startMonth: fields.startMonth ?? existing?.startMonth ?? now.month(),
+      }),
+    };
+  };
+
   const addExpense = useMemoizedFn(
-    async (e: Omit<Expense, "id" | "createdAt">, monthlyAmount?: TMonthAmount) => {
+    async (input: Omit<Expense, "id" | "createdAt">, monthlyAmount?: TMonthAmount) => {
+      const e = revisedFields(null, input);
       const expense = newExpense(e);
       const monthAmount = e.isVariable ? monthlyAmount : undefined;
       const { change, removedIds } = await accounts.prepareLedger(
@@ -292,12 +368,19 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
+  // A plan with nothing left to bill (paid off early, ended or finished) keeps its plan columns whatever the edit sends:
+  // only Revert reopens a paid-off plan.
+  const isPlanLocked = (expense: Expense): boolean =>
+    isInstallment(expense) &&
+    (isPaidOffEarly(expense, state.monthStatuses) || installmentProgress(expense, installmentLedger).unbilledCount === 0);
+
   const updateExpense = useMemoizedFn(
-    async (id: string, fields: Omit<Expense, "id" | "createdAt">, monthlyAmount?: TMonthAmount) => {
+    async (id: string, input: Omit<Expense, "id" | "createdAt">, monthlyAmount?: TMonthAmount) => {
       const existing = state.expenses.find((e) => e.id === id);
       if (!existing) {
         return;
       }
+      const fields = isPlanLocked(existing) ? { ...input, ...planColumnsOf(existing) } : revisedFields(existing, input);
       const monthAmount = fields.isVariable ? monthlyAmount : undefined;
       const plan: TLedgerPlan = {};
       if (monthAmount && fields.recurrence !== "one-off") {
@@ -313,7 +396,7 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       }
       const { change, removedIds } = await accounts.prepareLedger(plan);
       const inserted = await editExpense(id, fields, { monthAmount, ledger: change });
-      dispatch({ type: "UPDATE", payload: { ...existing, ...fields } });
+      dispatch({ type: "UPDATE", payload: { ...existing, ...fields, ...planFieldsForUpdate(existing, fields) } });
       if (monthAmount) {
         dispatch({ type: "SET_MONTH_AMOUNT", payload: { expenseId: id, ...monthAmount } });
       }
@@ -335,19 +418,47 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     [state.monthAmounts]
   );
 
-  const monthLedger = useMemo<MonthLedger>(
-    () => ({ monthStatuses: state.monthStatuses, monthAmounts: state.monthAmounts, getPayments: accounts.getPayments }),
-    [state.monthStatuses, state.monthAmounts, accounts.getPayments]
+  // The month maps and payment rows every split, hold and planner reads.
+  const installmentLedger = useMemo<InstallmentLedger>(
+    () => ({
+      monthStatuses: state.monthStatuses,
+      monthAmounts: state.monthAmounts,
+      monthPaidAts: state.monthPaidAts,
+      getPayments: accounts.getPayments,
+    }),
+    [state.monthStatuses, state.monthAmounts, state.monthPaidAts, accounts.getPayments]
   );
 
+  const unbilledHolds = useMemo(
+    () => unbilledInstallmentHolds({ expenses: state.expenses, ...installmentLedger }),
+    [state.expenses, installmentLedger]
+  );
+
+  const getUnbilledHold = useCallback((accountId: string): number => unbilledHolds[accountId] ?? 0, [unbilledHolds]);
+
   const getDisplayAmount = useCallback(
-    (expense: Expense, year: number, month: number): number | null => displayAmountOf(expense, year, month, monthLedger),
-    [monthLedger]
+    (expense: Expense, year: number, month: number): number | null => displayAmountOf(expense, year, month, installmentLedger),
+    [installmentLedger]
   );
 
   const getBillProgress = useCallback(
-    (expense: Expense, year: number, month: number): BillProgress => billProgressOf(expense, year, month, monthLedger),
-    [monthLedger]
+    (expense: Expense, year: number, month: number): BillProgress => billProgressOf(expense, year, month, installmentLedger),
+    [installmentLedger]
+  );
+
+  const getInstallmentProgress = useCallback(
+    (expense: Expense): InstallmentProgress => installmentProgress(expense, installmentLedger),
+    [installmentLedger]
+  );
+
+  const getInstallmentSchedule = useCallback(
+    (expense: Expense): InstallmentCycle[] => installmentSchedule(expense, installmentLedger),
+    [installmentLedger]
+  );
+
+  const isPlanPaidOffEarly = useCallback(
+    (expense: Expense): boolean => isPaidOffEarly(expense, state.monthStatuses),
+    [state.monthStatuses]
   );
 
   const resolveAmount = useCallback(
@@ -431,6 +542,55 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
+  // One plan-level write: the plan columns, the month (if any) and its card rows in one transaction. The canonical
+  // columns are computed once and go to both the DB row and state.
+  const commitPlan = useMemoizedFn(
+    async ({ expenseId, columns, month, ledger }: TPlanWrite): Promise<{ inserted: AccountTransaction[]; columns: TPlanColumns }> => {
+      const expense = state.expenses.find((e) => e.id === expenseId);
+      if (!expense) {
+        throw new BillPaymentError(PLAN_CHANGED);
+      }
+      const canonical = canonicalPlanColumns(expense, columns);
+      const { change, removedIds } = await accounts.prepareLedger(ledger);
+      const inserted = await setPlanState({ expenseId, columns: canonical }, month, change);
+      dispatch({ type: "UPDATE", payload: { ...expense, ...canonical } });
+      if (month) {
+        dispatch({
+          type: "SET_MONTH",
+          payload: {
+            expenseId,
+            year: month.year,
+            month: month.month,
+            status: month.status,
+            amount: month.amount ?? null,
+            paidAt: month.paidAt ?? null,
+          },
+        });
+      }
+      accounts.applyLedger(removedIds, inserted);
+      return { inserted, columns: canonical };
+    }
+  );
+
+  // Puts a plan back as it was before a payoff or a reopen, unless the plan or the month's live payments changed since.
+  const undoPlanWrite = useMemoizedFn(
+    async ({ expected, liveIds, restore }: { expected: TPlanColumns; liveIds: string[]; restore: TPlanWrite }): Promise<void> => {
+      const expense = state.expenses.find((e) => e.id === restore.expenseId);
+      const currentIds = new Set(
+        restore.month ? accounts.getPayments(restore.expenseId, restore.month.year, restore.month.month).map((t) => t.id) : []
+      );
+      const isUnchanged =
+        expense !== undefined &&
+        isSamePlan(planColumnsOf(expense), expected) &&
+        currentIds.size === liveIds.length &&
+        liveIds.every((id) => currentIds.has(id));
+      if (!isUnchanged) {
+        throw new BillPaymentError("This month changed since. Undo isn't available.");
+      }
+      await commitPlan(restore);
+    }
+  );
+
   const monthStateOf = (id: string, year: number, month: number): MonthState => {
     const k = monthKey(id, year, month);
     return {
@@ -439,6 +599,8 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       paidAt: state.monthPaidAts[k] ?? null,
     };
   };
+
+  const planCard = (expense: Expense): Account | undefined => installmentCard(expense, accounts.activeAccounts);
 
   const recurringExpense = (id: string): Expense => {
     const expense = state.expenses.find((e) => e.id === id);
@@ -465,7 +627,7 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
   ): PaymentInput[] => [
     ...accounts.getPayments(expense.id, year, month).map((t) => paymentInputOf(t, expense)),
     {
-      accountId: accountId ?? payFromAccountId(expense, accounts.activeAccounts),
+      accountId: installmentPayAccountId(expense, accountId, accounts.activeAccounts),
       amount,
       note: paymentNote(expense),
       createdAt: paidAt,
@@ -566,19 +728,10 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
   const payMonth = useMemoizedFn(
     async (id: string, year: number, month: number, details: PayDetails = {}): Promise<UndoMonth> => {
       const expense = recurringExpense(id);
-      const previous = monthStateOf(id, year, month);
       const progress = getBillProgress(expense, year, month);
-      // Variable months keep their own amount. A fixed expense's paid month records what it cost, so a later
-      // edit doesn't rewrite paid history.
-      const amount =
-        details.amount !== undefined
-          ? details.amount
-          : progress.paid > 0 && progress.left != null
-            ? progress.left
-            : expense.isVariable
-              ? previous.amount
-              : expense.amount;
-      const paidAt = details.paidAt ?? new Date().toISOString();
+      const amount = payMonthAmount(progress, details.amount);
+      const card = planCard(expense);
+      const paidAt = details.paidAt ?? (card ? installmentChargeAt(card, year, month, new Date()) : new Date().toISOString());
       const cost = progress.paid === 0 && amount == null ? null : round(progress.paid + (amount ?? 0), 2);
       const payments = withNewPayment(expense, year, month, amount, { paidAt, accountId: details.accountId });
       return writeMonthPayments(
@@ -620,7 +773,12 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       const others = rows.filter((t) => t.id !== paymentId);
       const payments = rows.map((t) =>
         t.id === paymentId
-          ? { accountId: details.accountId, amount: details.amount, note: t.note ?? paymentNote(expense), createdAt: details.paidAt }
+          ? {
+              accountId: installmentPayAccountId(expense, details.accountId, accounts.activeAccounts),
+              amount: details.amount,
+              note: t.note ?? paymentNote(expense),
+              createdAt: details.paidAt,
+            }
           : paymentInputOf(t, expense)
       );
       if (previous.status !== "paid") {
@@ -648,8 +806,45 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
+  // The billed month of a plan paid off early: unpaying it reopens the plan instead of only unpaying the month.
+  const isPayoffMonth = (expense: Expense, year: number, month: number): boolean =>
+    isPaidOffEarly(expense, state.monthStatuses) && expense.endYear === year && expense.endMonth === month;
+
+  // Reverses every live row of the payoff month, unpays it and restores the plan's scheduled end. Undo re-caps the plan
+  // and removes the reversals.
+  const reopenPlan = useMemoizedFn(async (expense: Expense): Promise<UndoMonth> => {
+    const write = planReopen({ expense, ledger: installmentLedger });
+    if (!write.month) {
+      throw new BillPaymentError(PLAN_CHANGED);
+    }
+    const { year, month } = write.month;
+    const previous = monthStateOf(expense.id, year, month);
+    const capped = planColumnsOf(expense);
+    const reversing = new Set(write.ledger.reverseIds ?? []);
+    const liveIds = accounts
+      .getPayments(expense.id, year, month)
+      .map((t) => t.id)
+      .filter((id) => !reversing.has(id));
+    const { inserted, columns } = await commitPlan(write);
+    const reversalIds = inserted.map((t) => t.id);
+    return () =>
+      undoPlanWrite({
+        expected: columns,
+        liveIds,
+        restore: {
+          expenseId: expense.id,
+          columns: capped,
+          month: { expenseId: expense.id, year, month, ...previous },
+          ledger: { undoReversalIds: reversalIds },
+        },
+      });
+  });
+
   const revertPayment = useMemoizedFn(async (paymentId: string): Promise<UndoMonth> => {
     const { expense, year, month } = paymentMonth(paymentId);
+    if (isPayoffMonth(expense, year, month)) {
+      return reopenPlan(expense);
+    }
     const previous = monthStateOf(expense.id, year, month);
     const others = accounts.getPayments(expense.id, year, month).filter((t) => t.id !== paymentId);
     // The month keeps its amount, so what's left is what was deleted; with no payments left a fixed month follows
@@ -665,6 +860,9 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
 
   const unpayMonth = useMemoizedFn(async (id: string, year: number, month: number): Promise<UndoMonth> => {
     const expense = recurringExpense(id);
+    if (isPayoffMonth(expense, year, month)) {
+      return reopenPlan(expense);
+    }
     const previous = monthStateOf(id, year, month);
     // A fixed expense's month follows the expense again once unpaid; variable months keep their own amount.
     return reverseMonthPayments({
@@ -674,6 +872,73 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       next: { status: "unpaid", amount: expense.isVariable ? previous.amount : null, paidAt: null },
       paymentIds: accounts.getPayments(id, year, month).map((t) => t.id),
     });
+  });
+
+  // Bills everything left as one charge on the plan's card in its first open month and ends the plan there. The target
+  // and the date bounds come from current state, so a stale sheet can't bill the wrong month.
+  const payOffInstallment = useMemoizedFn(
+    async (id: string, { amount, paidAt }: { amount: number; paidAt: string }): Promise<UndoMonth> => {
+      const expense = state.expenses.find((e) => e.id === id);
+      if (!expense) {
+        throw new BillPaymentError(PLAN_CHANGED);
+      }
+      const card = planCard(expense);
+      if (!card) {
+        throw new BillPaymentError("This plan has no active card to charge.");
+      }
+      const bounds = payoffDateBounds({
+        expense,
+        ledger: installmentLedger,
+        card,
+        getCardBills: accounts.getCardBills,
+        today: new Date(),
+      });
+      const write = planPayoff({ expense, ledger: installmentLedger, activeAccounts: accounts.activeAccounts, amount, paidAt, bounds });
+      if (!write.month) {
+        throw new BillPaymentError(PLAN_CHANGED);
+      }
+      const { year, month } = write.month;
+      const previous = monthStateOf(id, year, month);
+      const previousColumns = planColumnsOf(expense);
+      const previousRows = accounts.getPayments(id, year, month);
+      const { inserted, columns } = await commitPlan(write);
+      return () =>
+        undoPlanWrite({
+          expected: columns,
+          liveIds: inserted.map((t) => t.id),
+          restore: {
+            expenseId: id,
+            columns: previousColumns,
+            month: { expenseId: id, year, month, ...previous },
+            ledger: {
+              payments: {
+                expenseId: id,
+                cycleYear: year,
+                cycleMonth: month,
+                inputs: previousRows.map((t) => paymentInputOf(t, expense)),
+              },
+            },
+          },
+        });
+    }
+  );
+
+  // Ends a running plan at its last paid month; returns that month for the snackbar.
+  const endInstallmentPlan = useMemoizedFn(async (id: string): Promise<{ endYear: number; endMonth: number }> => {
+    const expense = state.expenses.find((e) => e.id === id);
+    if (!expense) {
+      throw new BillPaymentError(PLAN_CHANGED);
+    }
+    if (!canEndInstallmentPlan({ expense, ledger: installmentLedger })) {
+      throw new BillPaymentError("This plan can't be ended early.");
+    }
+    const columns = endPlanColumns({ expense, ledger: installmentLedger });
+    const { endYear, endMonth } = columns;
+    if (endYear == null || endMonth == null) {
+      throw new BillPaymentError(PLAN_CHANGED);
+    }
+    await commitPlan({ expenseId: id, columns, month: null, ledger: {} });
+    return { endYear, endMonth };
   });
 
   const deleteExpense = useMemoizedFn(async (id: string) => {
@@ -716,12 +981,19 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       getDisplayAmount,
       getBillProgress,
       resolveAmount,
+      getUnbilledHold,
       getMonthPaidAt,
       payMonth,
       payPart,
       updatePayment,
       revertPayment,
       unpayMonth,
+      installmentLedger,
+      getInstallmentProgress,
+      getInstallmentSchedule,
+      isPlanPaidOffEarly,
+      payOffInstallment,
+      endInstallmentPlan,
       reloadAll,
       rescheduleNotifications,
     }),
@@ -736,7 +1008,12 @@ export function ExpenseProvider({ children }: { children: React.ReactNode }) {
       getDisplayAmount,
       getBillProgress,
       resolveAmount,
+      getUnbilledHold,
       getMonthPaidAt,
+      installmentLedger,
+      getInstallmentProgress,
+      getInstallmentSchedule,
+      isPlanPaidOffEarly,
     ]
   );
 

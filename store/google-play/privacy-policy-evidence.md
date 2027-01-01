@@ -7,6 +7,7 @@ Every claim in `privacy-policy.md` traces to the code. Line numbers are for the 
 | Claim | File:line |
 | --- | --- |
 | Bills table (name, category, amount, due day, recurrence, status, notes) | `db/schema.ts:40` |
+| A bill that is an installment plan also stores its number of months and the plan total, and a backup carries both. Checked on the card-installments branch (after #206). The columns are added to the bills table by a migration (`installment_months` INTEGER, `installment_total` REAL, both empty when the bill is not a plan); both are read and written with the row and included in a backup's bill records; the backup parser keeps them. The spreadsheet export does not write them: no file under `utils/spreadsheetExport/` reads either field | `db/schema.ts:213-221`, `types.ts:42-43`, `db/expenses.ts:11-12` (`COLUMNS`), `db/expenses.ts:71-72`, `utils/backup.ts:174` (`getAllExpenses`), `utils/backup/rows/parseExpense.ts:42-43`, `utils/backup/rows/parseExpense.ts:67-68`, `utils/backup/rows/parseExpense.ts:90-91` |
 | Categories table | `db/schema.ts:53` |
 | Preferences table (key and value) | `db/schema.ts:58` |
 | Monthly paid status per bill | `db/schema.ts:64` |

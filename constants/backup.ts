@@ -1,4 +1,4 @@
-export const BACKUP_VERSION = 12;
+export const BACKUP_VERSION = 13;
 export const BACKUP_FILE_PREFIX = "recur-backup-";
 export const BACKUP_EXTENSION = ".json";
 

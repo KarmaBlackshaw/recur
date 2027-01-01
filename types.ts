@@ -2,9 +2,11 @@ import type Feather from "@expo/vector-icons/Feather";
 import type { BankId } from "@/constants/banks";
 import type { IoniconName } from "@/constants/ionicons";
 import type { BillSummary } from "@/utils/cardBills";
+import type { InstallmentDriver } from "@/utils/expenses/installments/linkInstallmentAmounts";
 
 export type { IoniconName };
 export type FeatherIconName = keyof typeof Feather.glyphMap;
+export type AmountMode = "fixed" | "variable" | "installment";
 export type Recurrence = 'monthly' | 'yearly' | 'one-off';
 export type Status = 'unpaid' | 'paid';
 export type HomeBandSlot = 'current' | 'next';
@@ -37,14 +39,26 @@ export interface Expense {
   endYear?: number | null;   // recurring end anchor — year. NULL = open-ended. Always null for one-off.
   endMonth?: number | null;  // 0-based month. NULL = open-ended.
   accountId?: string | null;
+  installmentMonths?: number | null; // integer >= 2 on an installment plan, else null
+  installmentTotal?: number | null;  // the plan's total (> 0) on an installment plan, else null
 }
+
+export type InstallmentPlan = Pick<
+  Expense,
+  'recurrence' | 'installmentMonths' | 'installmentTotal' | 'startYear' | 'startMonth' | 'endYear' | 'endMonth'
+>;
 
 export interface ExpenseFormValues {
   amount: string;
   category: string;
   dueDay: string;
   recurrence: Recurrence;
-  isVariable: boolean;
+  amountMode: AmountMode;
+  installmentTotal: string;
+  installmentMonthly: string;
+  installmentMonths: string;
+  installmentMonthsChoice: "3" | "6" | "12" | "24" | "other";
+  installmentDriver: InstallmentDriver;
   monthlyAmount: string;
   notes: string;
   reminderDaysBefore: string;

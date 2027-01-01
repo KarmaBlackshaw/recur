@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, SectionList, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
@@ -12,21 +12,28 @@ import { useLoans } from "@/context/LoanContext";
 import { AppText } from "@/components/ui/AppText";
 import { AppLabel } from "@/components/ui/AppLabel";
 import { AppFormHeader } from "@/components/ui/AppFormHeader";
-import { AppDetailRow } from "@/components/ui/AppDetailRow";
+import { BandHeader } from "@/components/BandHeader";
 import { openExpense } from "@/utils/expenses/openExpense";
 import { TransactionRow } from "@/components/accounts/TransactionRow";
+import { UpcomingInstallmentRow } from "@/components/accounts/UpcomingInstallmentRow";
+import { CreditDetails } from "@/components/accounts/CreditDetails";
+import { InstallmentsSheet, type InstallmentsSheetRef } from "@/components/accounts/InstallmentsSheet";
 import { AdjustBalanceSheet, type AdjustBalanceSheetRef } from "@/components/accounts/AdjustBalanceSheet";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { TransferSheet, type TransferSheetRef } from "@/components/accounts/TransferSheet";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { colors } from "@/constants/theme";
-import { isBillTbd } from "@/utils/cardBills";
-import { nextOccurrence } from "@/utils/dateHelpers";
 import { payBillTarget } from "@/utils/accounts/payBillTarget";
 import { dueBillFor } from "@/utils/accounts/dueBillFor";
-import { isBillOverdue } from "@/utils/accounts/isBillOverdue";
-import { formatAmount } from "@/utils/formatAmount";
-import { reminderLabel } from "@/utils/reminders";
+import { isBillCard } from "@/utils/accounts/isBillCard";
+import { groupCardStatements, type CardStatementCycle } from "@/utils/accounts/groupCardStatements";
+import { billPaidOn } from "@/utils/accounts/billPaidOn";
+import { statementBand, type StatementBand } from "@/utils/accounts/statementBand";
+import { statementRowLabel } from "@/utils/accounts/statementRowLabel";
+import { upcomingInstallmentRows, type UpcomingInstallment } from "@/utils/accounts/upcomingInstallmentRows";
+import { activeInstallmentPlans } from "@/utils/expenses/installments/activeInstallmentPlans";
+import { isPayoffCharge } from "@/utils/expenses/installments/isPayoffCharge";
+import { expenseTitle } from "@/utils/expenseHelpers";
 import { useRefreshControl } from "@/utils/useRefreshControl";
 import { useToday } from "@/utils/useToday";
 import { alertFailure } from "@/utils/accounts/alertFailure";
@@ -38,9 +45,15 @@ import {
   ACCOUNT_TYPE_LABEL,
   type Account,
   type AccountTransaction,
-  type CardBill,
   type FeatherIconName,
 } from "@/types";
+
+type ListItem = { kind: "txn"; txn: AccountTransaction } | { kind: "upcoming"; upcoming: UpcomingInstallment };
+
+type ListSection = { key: string; data: ListItem[] } & (
+  | { kind: "day"; date: Date }
+  | { kind: "statement"; cycle: CardStatementCycle; band: StatementBand; isCollapsed: boolean }
+);
 
 function ActionButton({ icon, label, onPress, disabled, testID }: {
   icon: FeatherIconName;
@@ -66,70 +79,20 @@ function ActionButton({ icon, label, onPress, disabled, testID }: {
   );
 }
 
-function billState(bill: CardBill) {
-  if (isBillTbd(bill)) {
-    return "TBD";
-  }
-  if (bill.isPaid && bill.amount > 0) {
-    return "Paid";
-  }
-  return bill.paid > 0 ? `${formatAmount(bill.remaining)} left` : formatAmount(bill.remaining);
-}
-
-function CreditDetails({ account, balance, dueBill, today, onDueBillPress }: {
-  account: Account;
-  balance: number;
-  dueBill?: CardBill;
-  today: Date;
-  onDueBillPress: () => void;
-}) {
-  const available = account.creditLimit != null ? account.creditLimit - balance : null;
-  const isActive = account.archivedAt == null;
-  const dueOn = dueBill?.dueDate ?? (account.dueDay != null ? nextOccurrence(account.dueDay, today) : undefined);
-  const dueDate = dueOn ? dayjs(dueOn).format("MMM D") : "";
-
-  return (
-    <View className="mx-5 mb-4 rounded-2xl px-4 py-2 bg-surface border border-border">
-      {account.creditLimit != null && <AppDetailRow label="Limit" value={formatAmount(account.creditLimit)} />}
-      {available != null && (
-        <AppDetailRow
-          label={available < 0 ? "Over limit by" : "Available"}
-          value={formatAmount(Math.abs(available))}
-          tone={available < 0 ? "negative" : "neutral"}
-        />
-      )}
-      {account.statementDay != null && isActive && (
-        <AppDetailRow label="Next cut-off" value={dayjs(nextOccurrence(account.statementDay, today)).format("MMM D")} />
-      )}
-      {account.dueDay != null && isActive && (
-        // Opens the bill from here too, so one set from Home (even to ₱0, which hides it there) stays editable.
-        <AppDetailRow
-          label="Payment due"
-          value={dueBill ? `${dueDate} · ${billState(dueBill)}` : dueDate}
-          tone={dueBill && isBillOverdue(dueBill, today) ? "negative" : undefined}
-          onPress={dueBill ? onDueBillPress : undefined}
-          testID="card-details-payment-due"
-        />
-      )}
-      {account.statementDay != null && account.dueDay != null && isActive && (
-        <AppDetailRow label="Reminder" value={reminderLabel(account.reminderDaysBefore)} />
-      )}
-    </View>
-  );
-}
-
 export default function AccountDetailScreen() {
   const { id, action } = useLocalSearchParams<{ id: string; action?: "adjust" | "transfer" }>();
   const accounts = useAccounts();
   const loans = useLoans();
-  const { expenses } = useExpenses();
+  const { expenses, getUnbilledHold, getInstallmentProgress, installmentLedger } = useExpenses();
+  const { monthStatuses } = installmentLedger;
   const refreshControl = useRefreshControl();
   const account = accounts.accounts.find((a) => a.id === id);
   const isArchived = account?.archivedAt != null;
   const isCredit = account?.type === "credit";
   const adjustRef = useRef<AdjustBalanceSheetRef>(null);
   const transferSheetRef = useRef<TransferSheetRef>(null);
-  const { openCardBillSheet } = usePayFlow();
+  const installmentsRef = useRef<InstallmentsSheetRef>(null);
+  const { openCardBillSheet, revertPayment } = usePayFlow();
   const today = useToday();
   const revertTransfer = useRevertTransfer();
   const revertLoan = useRevertLoan();
@@ -159,18 +122,84 @@ export default function AccountDetailScreen() {
     router.push({ pathname: "/transfer", params: { accountId: account.id } });
   }
 
-  const sections = useMemo(() => {
+  const isStatements = account !== undefined && account.type === "credit" && isBillCard(account);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const daySections = useMemo((): ListSection[] => {
+    if (isStatements) {
+      return [];
+    }
     const own = orderBy(
       accounts.ledger.filter((t) => t.accountId === id),
       "createdAt",
       "desc"
     );
     return Object.entries(groupBy(own, (t) => dayjs(t.createdAt).format("YYYY-MM-DD"))).map(([key, data]) => ({
+      kind: "day",
       key,
       date: dayjs(key).toDate(),
-      data,
+      data: data.map((txn): ListItem => ({ kind: "txn", txn })),
     }));
-  }, [accounts.ledger, id]);
+  }, [accounts.ledger, id, isStatements]);
+
+  // One pass builds the cycles (gap bills included) and every paid band's paid-on date; bands only read the map.
+  const statements = useMemo(() => {
+    if (!account || !isStatements) {
+      return { cycles: [], paidOnByDue: new Map<string, Date | null>() };
+    }
+    const cycles = groupCardStatements({
+      account,
+      ledger: accounts.ledger,
+      transactions: accounts.transactions,
+      billOverrides: accounts.billOverrides,
+      today,
+    });
+    const paidOnByDue = new Map<string, Date | null>();
+    for (const cycle of cycles) {
+      paidOnByDue.set(
+        cycle.key,
+        cycle.bill.isPaid && !cycle.isCurrentOpen
+          ? billPaidOn({
+              account,
+              transactions: accounts.transactions,
+              billOverrides: accounts.billOverrides,
+              bill: cycle.bill,
+            })
+          : null
+      );
+    }
+    return { cycles, paidOnByDue };
+  }, [account, isStatements, accounts.ledger, accounts.transactions, accounts.billOverrides, today]);
+
+  const upcoming = useMemo(() => {
+    if (!account || !isStatements) {
+      return {};
+    }
+    return upcomingInstallmentRows(activeInstallmentPlans(expenses, account.id, getInstallmentProgress), account, today);
+  }, [account, isStatements, expenses, getInstallmentProgress, today]);
+
+  const statementSections = useMemo(
+    (): ListSection[] =>
+      statements.cycles.map((cycle) => {
+        const { key } = cycle;
+        const band = statementBand(cycle, statements.paidOnByDue.get(key) ?? null, today);
+        const isCollapsed = collapsed[key] ?? band.isCollapsedByDefault;
+        const data: ListItem[] = isCollapsed
+          ? []
+          : [
+              ...(upcoming[key] ?? []).map((row): ListItem => ({ kind: "upcoming", upcoming: row })),
+              ...cycle.txns.map((txn): ListItem => ({ kind: "txn", txn })),
+            ];
+        return { kind: "statement", key, cycle, band, isCollapsed, data };
+      }),
+    [statements, upcoming, collapsed, today]
+  );
+
+  const sections = isStatements ? statementSections : daySections;
+
+  function toggleBand(key: string, isCollapsed: boolean) {
+    setCollapsed((prev) => ({ ...prev, [key]: !isCollapsed }));
+  }
 
   const reversalOf = useMemo(() => {
     const map = new Map<string, AccountTransaction>();
@@ -295,6 +324,10 @@ export default function AccountDetailScreen() {
     if (isInertRow(transaction)) {
       return undefined;
     }
+    const plan = transaction.kind === "payment" ? expenses.find((e) => e.id === transaction.expenseId) : undefined;
+    if (plan && isPayoffCharge(transaction, plan, monthStatuses)) {
+      return { label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: () => revertPayment(plan, transaction) };
+    }
     const { transferId } = transaction;
     if (transferId) {
       return { label: "Revert", icon: "rotate-ccw", tone: "negative", onPress: () => revertTransfer(transferId) };
@@ -313,6 +346,60 @@ export default function AccountDetailScreen() {
     return undefined;
   }
 
+  function isBillPaymentRow(transaction: AccountTransaction) {
+    return transaction.transferId != null && billPaymentIds.has(transaction.transferId);
+  }
+
+  function renderTransaction(transaction: AccountTransaction, isStatementRow: boolean) {
+    if (!account) {
+      return null;
+    }
+    const original = originalFor(transaction);
+    const isBillPayment = isBillPaymentRow(transaction);
+    const isReversal = transaction.kind === "reversal";
+    const paymentRow = isReversal ? original : transaction;
+    const expense =
+      paymentRow?.kind === "payment" && paymentRow.expenseId != null
+        ? expenses.find((e) => e.id === paymentRow.expenseId)
+        : undefined;
+    return (
+      <TransactionRow
+        transaction={transaction}
+        accountType={account.type}
+        isBillPayment={isBillPayment}
+        reversal={reversalOf.get(transaction.id)}
+        original={original}
+        onPress={openHandlerFor(transaction)}
+        rightAction={rightActionFor(transaction)}
+        statementMode={isStatementRow}
+        statementLabel={
+          isStatementRow
+            ? statementRowLabel(transaction, {
+                expense,
+                isBillPayment,
+                isPayoff: isPayoffCharge(transaction, expense, monthStatuses),
+                isReversal,
+                original,
+              })
+            : undefined
+        }
+      />
+    );
+  }
+
+  function renderUpcoming({ expense, cycle, chargeDate }: UpcomingInstallment) {
+    const position = `${cycle.number} of ${cycle.totalMonths}`;
+    return (
+      <UpcomingInstallmentRow
+        title={expenseTitle(expense)}
+        meta={chargeDate ? `${position} · bills ${dayjs(chargeDate).format("MMM D")}` : position}
+        amount={cycle.amount ?? 0}
+        onPress={() => router.push(`/expense/${expense.id}`)}
+        testID={`upcoming-installment-${expense.id}`}
+      />
+    );
+  }
+
   if (!account) {
     return <SafeAreaView className="flex-1 bg-background" />;
   }
@@ -326,7 +413,7 @@ export default function AccountDetailScreen() {
 
       <SectionList
         sections={sections}
-        keyExtractor={(t) => t.id}
+        keyExtractor={(item) => (item.kind === "txn" ? item.txn.id : `upcoming-${item.upcoming.expense.id}`)}
         stickySectionHeadersEnabled={false}
         contentContainerClassName="pb-12"
         refreshControl={refreshControl}
@@ -339,9 +426,11 @@ export default function AccountDetailScreen() {
               <CreditDetails
                 account={account}
                 balance={accounts.getBalance(account.id)}
+                hold={getUnbilledHold(account.id)}
                 dueBill={dueBill}
                 today={today}
                 onDueBillPress={() => dueBill && openCardBillSheet(dueBill)}
+                onInstallmentsPress={() => installmentsRef.current?.present()}
               />
             )}
             {isArchived && (
@@ -380,25 +469,38 @@ export default function AccountDetailScreen() {
                   : "Add another account to move money between them."}
               </AppText>
             )}
-            <AppLabel className="px-5">Transactions</AppLabel>
+            <AppLabel className="px-5">{isStatements ? "Statements" : "Transactions"}</AppLabel>
           </>
         }
-        renderSectionHeader={({ section }) => (
-          <AppText variant="meta" className="px-5 pt-4 pb-1 text-textMuted" accessibilityRole="header">
-            {dayjs(section.date).format("ddd, MMM D, YYYY")}
-          </AppText>
-        )}
-        renderItem={({ item }) => (
-          <TransactionRow
-            transaction={item}
-            accountType={account.type}
-            isBillPayment={item.transferId != null && billPaymentIds.has(item.transferId)}
-            reversal={reversalOf.get(item.id)}
-            original={originalFor(item)}
-            onPress={openHandlerFor(item)}
-            rightAction={rightActionFor(item)}
-          />
-        )}
+        renderSectionHeader={({ section }) => {
+          if (section.kind === "day") {
+            return (
+              <AppText variant="meta" className="px-5 pt-4 pb-1 text-textMuted" accessibilityRole="header">
+                {dayjs(section.date).format("ddd, MMM D, YYYY")}
+              </AppText>
+            );
+          }
+          const { key, cycle, band, isCollapsed } = section;
+          return (
+            <BandHeader
+              label={band.label}
+              caption={band.caption}
+              icon={band.icon}
+              accent={band.accent}
+              total={band.total}
+              subtitle={band.subtitle}
+              subtitleTone={band.subtitleTone}
+              rightCaption={band.rightCaption}
+              isCollapsed={isCollapsed}
+              onToggle={() => toggleBand(key, isCollapsed)}
+              onPress={band.canOpenBill ? () => openCardBillSheet(cycle.bill) : undefined}
+              testID={`statement-band-${key}`}
+            />
+          );
+        }}
+        renderItem={({ item, section }) =>
+          item.kind === "upcoming" ? renderUpcoming(item.upcoming) : renderTransaction(item.txn, section.kind === "statement")
+        }
         ListEmptyComponent={
           <View className="items-center pt-10 px-8 gap-2">
             <Feather name="list" size={40} color={colors.textMuted} />
@@ -411,6 +513,7 @@ export default function AccountDetailScreen() {
 
       <AdjustBalanceSheet ref={adjustRef} account={account} />
       <TransferSheet ref={transferSheetRef} />
+      {account.type === "credit" && <InstallmentsSheet ref={installmentsRef} accountId={account.id} />}
     </SafeAreaView>
   );
 }

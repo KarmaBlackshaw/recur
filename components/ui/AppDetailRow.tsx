@@ -15,7 +15,7 @@ interface AppDetailRowProps {
   isBold?: boolean;
 }
 
-const ROW_CLASS = "flex-row justify-between gap-4 py-1.5";
+const ROW_CLASS = "flex-row items-center justify-between gap-4 py-1.5";
 
 export function AppDetailRow({ label, value, tone = "neutral", onPress, testID, isBold = false }: AppDetailRowProps) {
   const content = (

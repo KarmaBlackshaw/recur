@@ -25,7 +25,6 @@ export function UpcomingInstallmentRow({ title, meta, amount, onPress, testID }:
         amount={formatted}
         caption="Not charged yet"
         onPress={onPress}
-        accessibilityLabel={`${title}, ${meta}, ${formatted}, not charged yet`}
       />
     </View>
   );

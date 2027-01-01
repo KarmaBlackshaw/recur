@@ -65,7 +65,6 @@ export const InstallmentsSheet = forwardRef<InstallmentsSheetRef, InstallmentsSh
                   caption="to bill"
                   accessory="chevron-right"
                   onPress={() => openPlan(expense.id)}
-                  accessibilityLabel={`${title}, ${meta}, ${amount} to bill`}
                 />
               </View>
             );

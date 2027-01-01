@@ -110,7 +110,6 @@ export function InstallmentScheduleList({ expense, schedule, card, today }: Inst
             meta={meta}
             amount={amountText}
             onPress={() => togglePanel(cycle)}
-            accessibilityLabel={`${title}, ${amountText}, ${meta}`}
           />
         </View>
         {renderPanel(cycle)}
@@ -138,7 +137,6 @@ export function InstallmentScheduleList({ expense, schedule, card, today }: Inst
               amount={amountText}
               caption={caption}
               onPress={() => setIsFarExpanded((expanded) => !expanded)}
-              accessibilityLabel={`${title}, ${amountText}, ${meta}, ${caption}`}
             />
           </View>
         </View>
@@ -170,7 +168,6 @@ export function InstallmentScheduleList({ expense, schedule, card, today }: Inst
             caption={caption}
             captionTone={captionToneOf(state.tone)}
             onPress={() => togglePanel(cycle)}
-            accessibilityLabel={[title, amountText, state.meta, caption].filter(Boolean).join(", ")}
           />
         </SwipeableRow>
       </View>

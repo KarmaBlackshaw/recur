@@ -89,8 +89,6 @@ export function BandHeader({
             activeOpacity={0.7}
             onPress={onPress}
             testID={testID}
-            accessibilityRole="button"
-            accessibilityLabel={accessibilityLabel}
           >
             {content}
           </TouchableOpacity>
@@ -101,9 +99,6 @@ export function BandHeader({
               hitSlop={{ left: 12, right: 12 }}
               onPress={onToggle}
               testID={testID ? `${testID}-toggle` : undefined}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: !isCollapsed }}
-              accessibilityHint={isCollapsed ? "Expands the section" : "Collapses the section"}
             >
               {chevron}
             </TouchableOpacity>
@@ -132,23 +127,13 @@ export function BandHeader({
           activeOpacity={0.7}
           onPress={onToggle}
           testID={testID}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: !isCollapsed }}
-          accessibilityLabel={accessibilityLabel}
-          accessibilityHint={isCollapsed ? "Expands the section" : "Collapses the section"}
         >
           {body}
         </TouchableOpacity>
       );
     }
     return (
-      <View
-        accessible
-        className="px-5 pt-6 pb-2"
-        testID={testID}
-        accessibilityRole="header"
-        accessibilityLabel={accessibilityLabel}
-      >
+      <View className="px-5 pt-6 pb-2" testID={testID}>
         {body}
       </View>
     );

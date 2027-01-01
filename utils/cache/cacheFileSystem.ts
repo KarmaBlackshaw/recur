@@ -1,5 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
-import type { TCacheFileSystem } from "@/utils/spreadsheetExport/types";
+import type { TCacheFileSystem } from "@/utils/cache/types";
 
 export function cacheFileSystem(): TCacheFileSystem | null {
   const directory = FileSystem.cacheDirectory;

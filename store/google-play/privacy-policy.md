@@ -81,7 +81,7 @@ Recur has two home screen widgets. Upcoming bills lists late and due bills, with
 
 ## Retention and deletion
 
-Recur keeps your data until you delete it. You can delete records in the app, clear Recur's storage in Android settings, or uninstall the app. We hold no copy of your data. Copies you exported, or that Android's device backup made, stay where they were sent until you delete them there. Recur also keeps copies in its own cache, which is part of its private storage: each backup file it has exported (Recur never deletes these), the latest spreadsheet file (Recur deletes the earlier ones when it writes a new one), a copy of each backup file you import, and a copy that the photo picker leaves of each photo you pick for a loan photo or an account logo (Recur never deletes these either). Clearing Recur's storage or cache in Android settings, or uninstalling the app, removes them.
+Recur keeps your data until you delete it. You can delete records in the app, clear Recur's storage in Android settings, or uninstall the app. We hold no copy of your data. Copies you exported, or that Android's device backup made, stay where they were sent until you delete them there. Recur also keeps copies in its own cache, which is part of its private storage: the latest backup file it has exported and the latest spreadsheet file (Recur deletes the earlier ones when it writes a new one), a copy of each backup file you import, and a copy that the photo picker leaves of each photo you pick for a loan photo or an account logo (Recur never deletes these two kinds of copies). Clearing Recur's storage or cache in Android settings, or uninstalling the app, removes them.
 
 ## Security
 

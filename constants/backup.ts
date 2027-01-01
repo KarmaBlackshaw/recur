@@ -1,4 +1,6 @@
 export const BACKUP_VERSION = 13;
+export const BACKUP_FILE_PREFIX = "recur-backup-";
+export const BACKUP_EXTENSION = ".json";
 
 // The settings a backup carries. Migration flags and the permission prompt flag belong to the device.
 export const BACKUP_PREFERENCE_KEYS: readonly string[] = [

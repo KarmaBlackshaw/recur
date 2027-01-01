@@ -27,6 +27,15 @@ export async function readAsStringAsync(uri) {
   return files.get(uri);
 }
 export async function makeDirectoryAsync() {}
+export async function readDirectoryAsync(directory) {
+  const names = new Set();
+  for (const path of files.keys()) {
+    if (path.startsWith(directory)) {
+      names.add(path.slice(directory.length).split("/")[0]);
+    }
+  }
+  return [...names];
+}
 export async function deleteAsync(uri) {
   files.delete(uri);
 }

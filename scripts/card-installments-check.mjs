@@ -139,6 +139,27 @@ const { CASH_ACCOUNT_ID } = await import("../constants/accounts.ts");
 const { emptyTxnFields } = await import("../db/accountTransactions.ts");
 const { newExpense, planFieldsForUpdate } = await import("../db/expenses.ts");
 const { at, acct, txn, ovr, world } = await import("./card-world.mjs");
+// Part 8 (the interactions of the merged branches).
+const { heroNetWorth, replayPoint } = await import("./net-worth-history-worlds.mjs");
+const { netWorthHistory } = await import("../utils/netWorth/netWorthHistory.ts");
+const { groupCardStatements } = await import("../utils/accounts/groupCardStatements.ts");
+const { statementBand } = await import("../utils/accounts/statementBand.ts");
+const { dueBillFor } = await import("../utils/accounts/dueBillFor.ts");
+const { isBillOverdue } = await import("../utils/accounts/isBillOverdue.ts");
+const { isBillCard } = await import("../utils/accounts/isBillCard.ts");
+const { isPaymentRefusal } = await import("../utils/accounts/isPaymentRefusal.ts");
+const { restoreCardBillDraft } = await import("../utils/accounts/restoreCardBillDraft.ts");
+const { netInterest } = await import("../utils/accounts/netInterest.ts");
+const { canRestorePayConfirm } = await import("../utils/expenses/canRestorePayConfirm.ts");
+const { resolvePayPaymentId } = await import("../utils/expenses/resolvePayPaymentId.ts");
+const { parkedDraftStep } = await import("../utils/navigation/parkedDraftStep.ts");
+const { summarizePeriodActivity } = await import("../utils/activity/summarizePeriodActivity.ts");
+const { categoryRows } = await import("../utils/activity/categoryLine.ts");
+const { bucketFlows } = await import("../utils/stats/bucketFlows.ts");
+const { buildSpreadsheetRows } = await import("../utils/spreadsheetExport/buildSpreadsheetRows.ts");
+const { isInPeriod, effectivePaidDate } = await import("../utils/dateHelpers.ts");
+const { groupBy, keyBy, orderBy } = await import("../utils/collections.ts");
+const { parseMonthKey } = await import("../utils/monthKey.ts");
 
 let passed = 0;
 const failures = [];
@@ -2022,6 +2043,408 @@ const END1 = await endedFrom(s1);
     }
   }
   console.log(`     payoff sweep: ${count} combinations (${Object.keys(states).length} states × ${TODAYS_AFTER.length} todays × ${Object.keys(SHAPES).length} shapes)`);
+}
+
+// ---------- Part 8 (h02): the merged interactions, A6–A9 ----------
+// Installments meets #198 (card page bills, parked drafts, refused payments), #197 (net worth history) and the
+// Activity / Stats / spreadsheet export surfaces. Each row sweeps `today` daily over the 80 days after the state's last
+// row, so every cut-off (the 5th) and due day (the 25th) window is crossed, not one oracle row.
+const SWEEP_DAYS = 80;
+const sweepAfter = (state) => {
+  const last = Math.max(...state.rows.map((r) => Date.parse(r.createdAt)));
+  return Array.from({ length: SWEEP_DAYS }, (_, i) => dayjs(last).startOf("day").add(i + 1, "day").hour(12).toDate());
+};
+// One check per state: every `today` the probe reports a problem for is listed (the first two in the FAIL line).
+const sweep = (label, days, probe) => {
+  const bad = [];
+  for (const today of days) {
+    const problem = probe(today);
+    if (problem !== null) {
+      bad.push(`${ymd(today)}: ${show(problem)}`);
+    }
+  }
+  check(label, { windows: days.length, mismatches: bad.length, first: bad.slice(0, 2) }, { windows: days.length, mismatches: 0, first: [] });
+};
+const ledgerFor = (shape, state) => [...shape.rows, ...state.rows];
+const cardOf = (point) => [point.assets, point.lent, point.owed, point.net].map((amount) => toCents(amount));
+const REVERT_SHAPE = SHAPES.plain;
+const MERGE_STATES = [
+  ["running, 1 of 12 billed", s1],
+  ["running, 4 of 12 billed", Q4],
+  ["paid off early (exact)", PAYOFFS[0][1].state],
+  ["paid off early (fee +500)", PAYOFFS[1][1].state],
+  ["paid off early (rebate -500)", PAYOFFS[2][1].state],
+  ["payoff reverted", REOPENED],
+  ["payoff undone", PAYOFF_UNDONE],
+  ["plan ended after 4", END4.state],
+];
+
+// ---------- A6 + A7: net worth, the graph and the Accounts card ----------
+// The Accounts card is `useNetWorth()` = combineNetWorth(accountsNetWorth(accounts, accountBalances), lent): heroNetWorth
+// composes exactly that. The graph's last point takes useNetWorth() verbatim (useNetWorthHistory) and falls back to the
+// same pipeline. An unbilled month has no ledger row, so no balance, owed or graph point can carry it.
+for (const [shapeName, shape] of Object.entries(SHAPES)) {
+  for (const [name, state] of MERGE_STATES) {
+    const label = `${name}, ${shapeName}`;
+    const historyOf = (today, todayNetWorth) =>
+      netWorthHistory({ accounts: ACCOUNTS, ledger: ledgerFor(shape, state), billOverrides: shape.overrides, loans: [], today: ymd(today), todayNetWorth });
+    const heroOf = (today) =>
+      heroNetWorth({ accounts: ACCOUNTS, ledger: ledgerFor(shape, state), billOverrides: shape.overrides, loans: [], today: ymd(today) });
+    const days = sweepAfter(state);
+    sweep(`A7 ${label}: graph's last point = the Accounts card (net worth, owed, assets), with and without the live figure`, days, (today) => {
+      const points = historyOf(today);
+      const last = points.at(-1);
+      const hero = heroOf(today);
+      const passed = historyOf(today, hero).at(-1);
+      const w = worldOf(shape, state, today);
+      const ownFigures = [w.balance("bpi"), 0, w.balance("C"), round(w.balance("bpi") - w.balance("C"), 2)].map((amount) => toCents(amount));
+      if (!last.isToday || last.key !== dayjs(today).format("YYYY-MM")) {
+        return "last point is not today's";
+      }
+      if (show(cardOf(last)) !== show(cardOf(hero)) || show(cardOf(passed)) !== show(cardOf(hero)) || show(cardOf(last)) !== show(ownFigures)) {
+        return { last: cardOf(last), hero: cardOf(hero), passed: cardOf(passed), ownFigures };
+      }
+      return null;
+    });
+    sweep(`A6 ${label}: owed (card balance) = the billed rows only, the unbilled months are in no balance, net worth or graph point`, days, (today) => {
+      const w = worldOf(shape, state, today);
+      const billed = toCents(w.balance("C")) - toCents(baseOf(shape, today).balance("C"));
+      const last = historyOf(today).at(-1);
+      const unbilled = toCents(holdOf(shape, state));
+      if (billed !== toCents(planSum(state)) || toCents(last.owed) !== toCents(w.balance("C"))) {
+        return { billed, billedRows: toCents(planSum(state)), owedPoint: toCents(last.owed), owedCard: toCents(w.balance("C")) };
+      }
+      // A running plan still has unbilled months, a finished one has none: billed + unbilled is the plan's full total.
+      if (unbilled > 0 && billed + unbilled !== toCents(scheduledTotal(state))) {
+        return { billed, unbilled, total: toCents(scheduledTotal(state)) };
+      }
+      return null;
+    });
+    // Every earlier month-end point: replayed from the rows dated up to that day (the graph's own oracle), and for a
+    // ledger with no typed statement, the card's owed at that point is the plan rows billed by then.
+    sweep(`A6 ${label}: every month-end point = the replayed balances, owed never above the rows billed by then`, days.filter((_, i) => i % 8 === 0), (today) => {
+      const ledger = ledgerFor(shape, state);
+      const points = historyOf(today).filter((point) => !point.isToday);
+      for (const point of points) {
+        const ms = dayjs(point.date).valueOf();
+        const replayed = replayPoint({ accounts: ACCOUNTS, ledger, billOverrides: shape.overrides, loans: [] }, ms, dayjs(point.date).format("YYYY-MM-DD"));
+        if (show(cardOf(point)) !== show(cardOf(replayed))) {
+          return { point: point.key, graph: cardOf(point), replayed: cardOf(replayed) };
+        }
+        if (shape === REVERT_SHAPE) {
+          const billedByThen = inEffectTransactions(ledger.filter((r) => Date.parse(r.createdAt) <= ms)).filter((r) => r.accountId === "C");
+          if (toCents(point.owed) !== centsOf(billedByThen.map((r) => r.amount))) {
+            return { point: point.key, owed: toCents(point.owed), billedByThen: centsOf(billedByThen.map((r) => r.amount)) };
+          }
+        }
+      }
+      return null;
+    });
+  }
+}
+{
+  const running = [s1, Q4, REOPENED, PAYOFF_UNDONE].map((state) => toCents(holdOf(SHAPES.plain, state)));
+  const finished = [PAYOFFS[0][1].state, PAYOFFS[1][1].state, PAYOFFS[2][1].state, END4.state].map((state) => toCents(holdOf(SHAPES.plain, state)));
+  check("A6 the running states do have unbilled months (45833.26, 33333.28, 33333.28, 33333.28), so the rows above are not vacuous", running, [4583326, 3333328, 3333328, 3333328]);
+  check("A6 a paid-off or ended plan has none left", finished, [0, 0, 0, 0]);
+}
+
+// ---------- A6: Activity, Stats and the spreadsheet export ----------
+// Activity lists useActivityFeed(), Stats reads the same feed (categoryRows, bucketFlows) and the export builds its rows
+// from it. The feed hooks are read from utils/usePaidLedger.ts and utils/useActivityFeed.ts and run over the state.
+const feedBlocks = compileBlocks(readFileSync(new URL("utils/usePaidLedger.ts", root), "utf8"), [
+  "function groupByTransfer(",
+  "function transferFee(",
+  "function usePaidLedger(",
+  "function useBillPayments(",
+  "function useTransfers(",
+  "function useIncomeEntries(",
+  "function useInterestCredits(",
+]);
+const activityBlocks = compileBlocks(readFileSync(new URL("utils/useActivityFeed.ts", root), "utf8"), ["function useActivityFeed("]);
+const feedOf = (shape, state) => {
+  const transactions = inEffectTransactions(ledgerFor(shape, state));
+  const ledger = ledgerOf(state, shape.rows);
+  const isCardAccount = (accountId) => accountId != null && ACCOUNTS.some((a) => a.id === accountId && isBillCard(a));
+  const paidCycles = Object.entries(state.monthStatuses)
+    .filter(([, status]) => status === "paid")
+    .map(([key]) => {
+      const { id, year, month } = parseMonthKey(key);
+      return { expenseId: id, year, month, paidAt: state.monthPaidAts[key] ?? null };
+    });
+  const values = {
+    useMemo: (fn) => fn(),
+    useExpenses: () => ({ expenses: state.expenses, paidCycles, resolveAmount: (e, year, month) => displayAmountOf(e, year, month, ledger) ?? 0 }),
+    useAccounts: () => ({
+      accounts: ACCOUNTS,
+      transactions,
+      isCardAccount,
+      isCardCharge: (expenseId, year, month, fallbackId) => isCardAccount(ledger.getPayments(expenseId, year, month)[0]?.accountId ?? fallbackId),
+    }),
+    useLoans: () => ({ loans: [] }),
+    useLoanActivity: () => [],
+    groupBy,
+    keyBy,
+    orderBy,
+    dayjs,
+    netInterest,
+    effectivePaidDate,
+    monthKey,
+  };
+  const hooks = feedBlocks(scopeOf(values));
+  const { useActivityFeed } = activityBlocks(scopeOf({ ...values, ...hooks }));
+  return { feed: useActivityFeed(), transactions };
+};
+const nameOf = (accountId) => ACCOUNTS.find((a) => a.id === accountId)?.name ?? "";
+const planEntries = (feed) => feed.all.filter((entry) => entry.kind === "expense" && entry.expense.id === "p");
+{
+  const billedFour = [4166.74, 4166.66, 4166.66, 4166.66];
+  const { feed, transactions } = feedOf(SHAPES.plain, Q4);
+  check("A6 Activity: a plan with 4 of 12 months billed lists exactly 4 rows, newest first, none for the unbilled May–Dec", planEntries(feed).map((e) => [e.refDate.getMonth(), round(e.amount, 2)]), [
+    [3, 4166.66],
+    [2, 4166.66],
+    [1, 4166.66],
+    [0, 4166.74],
+  ]);
+  check("A6 Activity: the rows are card charges, not paid bills", [feed.charged.filter((e) => e.expense.id === "p").length, feed.paid.filter((e) => e.kind === "expense" && e.expense.id === "p").length], [4, 0]);
+  const inYear = (entry) => isInPeriod(entry.effDate, 2027, 0, "year");
+  const year = summarizePeriodActivity(feed, transactions, inYear);
+  check("A6 Activity: the year's charged total is the 4 billed months (16666.72), not 50000", round(year.chargedTotal, 2), 16666.72);
+  const byMonth = Array.from({ length: 12 }, (_, month) => round(summarizePeriodActivity(feed, transactions, (e) => isInPeriod(e.effDate, 2027, month, "month")).chargedTotal, 2));
+  check("A6 Activity: each month's charged total is its billed amount, May–Dec are 0", byMonth, [...billedFour, ...Array(8).fill(0)]);
+  check("A6 Stats: the Shopping slice is the billed 16666.72", categoryRows(feed.all.filter(inYear), "expenses").map((row) => [row.category, round(row.amount, 2), row.count]), [["Shopping", 16666.72, 4]]);
+  const buckets = bucketFlows({ entries: feed.all.filter(inYear), year: 2027, month: 0, period: "year" });
+  check("A6 Stats: the trend's expense per month is the billed amount, May–Dec are 0", buckets.map((b) => round(b.expenses, 2)), [...billedFour, ...Array(8).fill(0)]);
+  const exported = buildSpreadsheetRows({ feed, transactions, nameOf, isIn: () => true }).filter((row) => row.category === "Shopping");
+  check("A6 export: the Laptop rows are the 4 billed months as card charges", exported.map((row) => [row.description, row.type, row.account, round(row.amount, 2)]), [
+    ["plan (Jan 2027)", "cardCharge", "C", -4166.74],
+    ["plan (Feb 2027)", "cardCharge", "C", -4166.66],
+    ["plan (Mar 2027)", "cardCharge", "C", -4166.66],
+    ["plan (Apr 2027)", "cardCharge", "C", -4166.66],
+  ]);
+  // Paid off early: the payoff is one more row in its month; the months after it are gone from the plan altogether.
+  for (const [name, { state }, amount] of PAYOFFS) {
+    const paid = feedOf(SHAPES.plain, state);
+    const rows = buildSpreadsheetRows({ feed: paid.feed, transactions: paid.transactions, nameOf, isIn: () => true }).filter((row) => row.category === "Shopping");
+    check(`A6 Activity/export after a ${name} payoff: 4 billed months + the payoff in May, nothing after`, [planEntries(paid.feed).map((e) => e.refDate.getMonth()), rows.map((row) => row.description.slice(-9, -1)), round(-sumBy(rows, "amount"), 2)], [
+      [4, 3, 2, 1, 0],
+      ["Jan 2027", "Feb 2027", "Mar 2027", "Apr 2027", "May 2027"],
+      round(16666.72 + amount, 2),
+    ]);
+    const stats = categoryRows(paid.feed.all.filter((e) => isInPeriod(e.effDate, 2027, 0, "year")), "expenses");
+    check(`A6 Stats after a ${name} payoff: the Shopping slice is what was billed (${round(16666.72 + amount, 2)})`, stats.map((row) => [row.category, round(row.amount, 2)]), [["Shopping", round(16666.72 + amount, 2)]]);
+  }
+  // Reopened: the payoff's rows are reversed and reads as never billed; only the 4 months remain.
+  const reopened = feedOf(SHAPES.plain, REOPENED);
+  check("A6 Activity after the payoff is reverted: back to the 4 billed months", planEntries(reopened.feed).map((e) => e.refDate.getMonth()), [3, 2, 1, 0]);
+}
+
+// ---------- A8: #198's overdue lookback and the statement bands pick the same bill ----------
+// Home and the card page's "Payment due" row read dueBillFor (oldest overdue bill inside OVERDUE_LOOKBACK_MONTHS, else the
+// bill due next). The statement list reads groupCardStatements + statementBand. For the same card and `today` the bill
+// dueBillFor calls overdue is the oldest overdue cycle inside that lookback, with the same cycle, amount and remaining,
+// and its band reads overdue for that amount. A billed installment month sits in the statement it was charged to.
+const monthIndex = (year, month) => year * 12 + month;
+const A8_STATES = [
+  ["running, 1 of 12 billed", s1],
+  ["running, 4 of 12 billed", Q4],
+  ["paid off early (exact)", PAYOFFS[0][1].state],
+  ["payoff reverted", REOPENED],
+];
+const seenA8 = { overdue: 0, planInBand: 0, none: 0 };
+for (const [shapeName, shape] of Object.entries(SHAPES)) {
+  for (const [name, state] of A8_STATES) {
+    sweep(`A8 ${name}, ${shapeName}: dueBillFor's overdue bill = the oldest overdue statement cycle in the lookback, same amount, band overdue`, sweepAfter(state), (today) => {
+      const raw = ledgerFor(shape, state);
+      const cycles = groupCardStatements({ account: C, ledger: raw, transactions: inEffectTransactions(raw), billOverrides: shape.overrides, today });
+      const due = dueBillFor({ account: C, getCardBills: worldOf(shape, state, today).getCardBills, today });
+      const thisMonth = monthIndex(today.getFullYear(), today.getMonth());
+      const inLookback = cycles
+        .filter((cycle) => cycle.isOverdue && monthIndex(cycle.year, cycle.month) >= thisMonth - OVERDUE_LOOKBACK_MONTHS)
+        .sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime());
+      const oldest = inLookback[0];
+      if (due !== undefined && isBillOverdue(due, today)) {
+        seenA8.overdue++;
+        if (oldest === undefined) {
+          return { due: [due.year, due.month], cycles: "no overdue cycle in the lookback" };
+        }
+        const band = statementBand(oldest, null, today);
+        const pick = [due.year, due.month, toCents(due.amount), toCents(due.remaining), due.isPaid];
+        const cycle = [oldest.year, oldest.month, toCents(oldest.bill.amount), toCents(oldest.bill.remaining), oldest.bill.isPaid];
+        const bandRead = [band.subtitleTone, band.icon, toCents(band.total)];
+        if (oldest.txns.some((row) => row.expenseId === "p")) {
+          seenA8.planInBand++;
+        }
+        if (show(pick) !== show(cycle) || show(bandRead) !== show(["negative", "alert-triangle", toCents(due.amount)])) {
+          return { pick, cycle, bandRead };
+        }
+        return null;
+      }
+      seenA8.none++;
+      if (inLookback.length > 0) {
+        return { due: due === undefined ? null : [due.year, due.month], overdueCycles: inLookback.map((cycle) => [cycle.year, cycle.month]) };
+      }
+      const next = due === undefined ? undefined : cycles.find((cycle) => cycle.year === due.year && cycle.month === due.month);
+      if (due !== undefined && next !== undefined && show([toCents(due.amount), toCents(due.remaining)]) !== show([toCents(next.bill.amount), toCents(next.bill.remaining)])) {
+        return { due: [toCents(due.amount), toCents(due.remaining)], cycle: [toCents(next.bill.amount), toCents(next.bill.remaining)] };
+      }
+      return null;
+    });
+  }
+}
+check("A8 the sweeps reached overdue picks, with a billed installment month in the overdue statement, and days with none", [seenA8.overdue > 0, seenA8.planInBand > 0, seenA8.none > 0], [true, true, true]);
+
+// ---------- A9: paying off early and reverting it, with #198's parked drafts and the refused-payment rule ----------
+// #198 parks the open sheet's draft (PayFlowContext: `pay`, `confirm`, `cardBill`) while the user tops up a source account
+// in Transfer, and restores it on the way back only when it still makes sense: PaySheet.restore (resolvePayPaymentId),
+// restorePayConfirm (canRestorePayConfirm), CardBillSheet.restore (restoreCardBillDraft). The same three rules run here over
+// the plan before the payoff, paid off and reverted. Every earlier bill is settled by one payment on May 10, so the May 20
+// payoff charge is all that the June bill holds.
+const SETTLED = {
+  rows: [
+    ...THIRD,
+    txn("settle-card", "C", "transfer", -16666.72, noon(2027, 4, 10), { transferId: "settle" }),
+    txn("settle-bank", "bpi", "transfer", -16666.72, noon(2027, 4, 10), { transferId: "settle" }),
+  ],
+  overrides: [],
+};
+const A9 = await (async () => {
+  const h = contextOf({ state: Q4, baseRows: SETTLED.rows, now: WRITE_AT });
+  await h.payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT });
+  const paidOff = h.sim();
+  h.store.now = at(2027, 4, 20, 13);
+  await h.unpayMonth("p", 2027, 4);
+  return { before: Q4, paidOff, reverted: h.sim(), payoffRowId: paidOff.rows.at(-1).id };
+})();
+const A9_STATES = [
+  ["before the payoff", A9.before],
+  ["paid off early", A9.paidOff],
+  ["payoff reverted", A9.reverted],
+];
+const caught = async (fn) => {
+  try {
+    await fn();
+    return null;
+  } catch (error) {
+    return error;
+  }
+};
+const settledLedger = (state) => ledgerOf(state, SETTLED.rows);
+const isPaidIn = (state, year, month) => state.monthStatuses[k("p", year, month)] === "paid";
+// PayFlowContext.restorePayConfirm's rule.
+const confirmRestores = (state, year, month) =>
+  canRestorePayConfirm({ isPaid: isPaidIn(state, year, month), bill: billProgressOf(expenseOf(state, "p"), year, month, settledLedger(state)).bill });
+// PaySheet.restore's rule: the draft's payment must still be the one the sheet would edit.
+const payRestores = (state, year, month, paymentId) =>
+  resolvePayPaymentId({
+    requestedId: paymentId,
+    paymentIds: settledLedger(state).getPayments("p", year, month).map((t) => t.id),
+    isPaid: isPaidIn(state, year, month),
+  }) === paymentId;
+const cardBillDraft = (extra = {}, payment = {}) => ({
+  bill: { accountId: "C", year: 2027, month: 5 },
+  statement: "",
+  isStatementDirty: false,
+  payment: { amount: "", paidAt: iso(2027, 4, 21), fromId: "bpi", fee: "", note: "", ...payment },
+  isAmountDirty: false,
+  ...extra,
+});
+// CardBillSheet.restore's rule, for the bill due in `year`/`month`.
+const cardBillRestores = (state, today, draft, { year, month } = { year: 2027, month: 5 }) => {
+  const restored = restoreCardBillDraft({
+    draft,
+    account: C,
+    statement: worldOf(SETTLED, state, today).bill("C", year, month),
+    sourceIds: ["bpi"],
+    defaultFromId: "bpi",
+    now: today,
+  });
+  return restored === undefined ? null : [restored.statement, restored.payment.amount];
+};
+const viaPark = (resolve) => {
+  const away = parkedDraftStep("away", false);
+  const back = parkedDraftStep("back", away.hasLeft);
+  return [away.action, back.action, back.action === "restore" ? (resolve() ? "restored" : "dropped") : "dropped"];
+};
+{
+  check("A9 parkedDraftStep: away waits, back after leaving restores, a gone origin drops", [parkedDraftStep("away", false), parkedDraftStep("back", true), parkedDraftStep("back", false), parkedDraftStep("gone", true)], [
+    { action: "wait", hasLeft: true },
+    { action: "restore", hasLeft: true },
+    { action: "wait", hasLeft: false },
+    { action: "drop", hasLeft: true },
+  ]);
+  const confirmRows = A9_STATES.map(([, state]) => viaPark(() => confirmRestores(state, 2027, 4)).at(-1));
+  check("A9 confirm draft for the payoff month (May): restored before and after the revert, dropped while paid off", confirmRows, ["restored", "dropped", "restored"]);
+  const payRows = A9_STATES.map(([, state]) => viaPark(() => payRestores(state, 2027, 4, undefined)).at(-1));
+  check("A9 pay draft for a new May payment: restored before and after the revert, dropped while paid off", payRows, ["restored", "dropped", "restored"]);
+  const editRows = A9_STATES.map(([, state]) => viaPark(() => payRestores(state, 2027, 4, A9.payoffRowId)).at(-1));
+  check("A9 pay draft editing the payoff payment: restored only while that payment is live (never a reversed one)", editRows, ["dropped", "restored", "dropped"]);
+  check("A9 the payoff row the draft edits is the 'Early payoff' card charge, reversed by the revert", [
+    A9.paidOff.rows.at(-1).note,
+    A9.paidOff.rows.at(-1).accountId,
+    A9.reverted.rows.filter((r) => r.kind === "reversal" && r.reversesId === A9.payoffRowId).length,
+  ], ["Early payoff", "C", 1]);
+  // The card bill draft: the June bill holds only the payoff charge, so it is live while paid off and nothing once reverted.
+  const days = sweepAfter(A9.reverted).slice(0, 46);
+  const drafts = { clean: cardBillDraft(), "typed amount": cardBillDraft({ isAmountDirty: true }, { amount: "1000.00" }) };
+  const expected = {
+    clean: { "before the payoff": null, "paid off early": ["33333.28", "33333.28"], "payoff reverted": null },
+    "typed amount": { "before the payoff": null, "paid off early": ["33333.28", "1000.00"], "payoff reverted": null },
+  };
+  for (const [draftName, draft] of Object.entries(drafts)) {
+    for (const [stateName, state] of A9_STATES) {
+      sweep(`A9 cardBill draft (${draftName}) on the June bill ${stateName}`, sweepAfter(state).slice(0, 46), (today) => {
+        const got = cardBillRestores(state, today, draft);
+        return show(got) === show(expected[draftName][stateName]) ? null : { got, expected: expected[draftName][stateName] };
+      });
+    }
+  }
+  sweep("A9 cardBill draft on the May bill (settled before the payoff): dropped in every state", days, (today) => {
+    const got = A9_STATES.map(([, state]) => cardBillRestores(state, today, cardBillDraft({ bill: { accountId: "C", year: 2027, month: 4 } }), { year: 2027, month: 4 }));
+    return show(got) === show([null, null, null]) ? null : got;
+  });
+  const flowSource = readFileSync(new URL("context/PayFlowContext.tsx", root), "utf8");
+  const paySheetSource = readFileSync(new URL("components/PaySheet.tsx", root), "utf8");
+  const cardBillSource = readFileSync(new URL("components/accounts/CardBillSheet.tsx", root), "utf8");
+  check("A9 pins: the three restores are the functions checked above", [
+    /case "pay":\s+paySheetRef\.current\?\.restore\(parked\.draft\)/.test(flowSource),
+    /case "confirm":\s+restorePayConfirm\(parked\.target\)/.test(flowSource),
+    /case "cardBill":\s+cardBillSheetRef\.current\?\.restore\(parked\.draft\)/.test(flowSource),
+    /canRestorePayConfirm\(\{\s+isPaid: getMonthStatus\(fresh\.id, year, month\) === "paid",\s+bill: getBillProgress\(fresh, year, month\)\.bill,/.test(flowSource),
+    /resolvePayPaymentId\(\{ requestedId: draft\.target\.paymentId, paymentIds, isPaid \}\) !== draft\.target\.paymentId/.test(paySheetSource),
+    /restoreCardBillDraft\(\{\s+draft,\s+account,\s+statement,/.test(cardBillSource),
+  ], [true, true, true, true, true, true]);
+}
+
+// The refused-payment rule (#198 / payment-refusal-check): a refusal alerts but is never logged as an error. A payoff is a
+// card charge (planPayoff's only input names the plan's card), which findOverdraft never refuses, so its refusals are
+// BillPaymentErrors; a normal bill payment's refusal is an OverdraftError from the debit account. Both classify alike.
+{
+  const refusalOf = async (fn) => {
+    const error = await caught(fn);
+    return error === null ? "resolved" : [error.constructor.name, isPaymentRefusal(error)];
+  };
+  const fresh = (extra = {}) => contextOf({ state: Q4, now: WRITE_AT, ...extra });
+  check("A9 refusal: a payoff that cannot go through is a BillPaymentError, classified as a refusal", [
+    await refusalOf(() => fresh().payOffInstallment("gone", { amount: 100, paidAt: PAID_AT })),
+    await refusalOf(() => fresh({ accounts: [BPI] }).payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT })),
+    await refusalOf(() => fresh().payOffInstallment("p", { amount: 0, paidAt: PAID_AT })),
+    await refusalOf(() => contextOf({ state: SKIPPED_FEB, now: WRITE_AT }).payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT })),
+    await refusalOf(() => fresh().payOffInstallment("p", { amount: 33333.28, paidAt: iso(2027, 5, 20) })),
+  ], Array(5).fill(["BillPaymentError", true]));
+  check("A9 refusal: reopening a plan that is not paid off early is a refusal too", await refusalOf(() => fresh().reopenPlan(expenseOf(Q4, "p"))), ["BillPaymentError", true]);
+  const transactions = inEffectTransactions(THIRD);
+  const debit = findOverdraft({ accounts: ACCOUNTS, transactions, changes: [{ accountId: "bpi", amount: -33333.28 }] });
+  check("A9 refusal: a bill payment the debit account cannot cover is an OverdraftError, classified as a refusal", [
+    debit === undefined ? null : [debit.account.id, toCents(debit.shortfall)],
+    isPaymentRefusal(new OverdraftError({ ...debit, available: 18500 })),
+  ], [["bpi", 1483328], true]);
+  check("A9 refusal: the payoff's card charge is never an overdraft, even with an empty debit account, so it is never refused as one", [
+    findOverdraft({ accounts: ACCOUNTS, transactions: [], changes: [{ accountId: "C", amount: 33333.28 }] }),
+    await refusalOf(() => fresh().payOffInstallment("p", { amount: 33333.28, paidAt: PAID_AT })),
+  ], [undefined, "resolved"]);
+  const payoffSheet = readFileSync(new URL("components/expenses/PayOffInstallmentSheet.tsx", root), "utf8");
+  check("A9 refusal: the payoff sheet alerts the failure and never logs it (no console.error)", [/alertFailure\("Couldn't pay off early", e\)/.test(payoffSheet), /console\.error/.test(payoffSheet)], [true, false]);
 }
 
 // ---------- Part 6 (A47): real schema, db/expenses.ts and a real exportBackup → importBackup ----------

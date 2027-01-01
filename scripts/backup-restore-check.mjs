@@ -286,6 +286,19 @@ try {
     assert.equal(parsed.transactions[0].isStatementAware, false, "v11: an absent isStatementAware becomes false");
   }
 
+  // A5: a backup from before installments (v12 and earlier) has no plan keys; it imports with no plan and keeps its end.
+  {
+    const legacy = { id: "v12-e", name: "Gym", category: "Health", amount: 900, dueDay: 3, recurrence: "monthly", status: "unpaid", createdAt: CREATED, startYear: 2026, startMonth: 0, endYear: 2026, endMonth: 8 };
+    for (const version of [12, 11, 3]) {
+      const parsed = parseText(v12({ version, expenses: [legacy], categories: ["Health"] }));
+      assert.deepEqual(
+        parsed.expenses.map((e) => [e.installmentMonths, e.installmentTotal, e.endYear, e.endMonth]),
+        [[null, null, 2026, 8]],
+        `v${version}: an expense with no installment keys parses with null installmentMonths and installmentTotal and keeps its end`
+      );
+    }
+  }
+
   // Full-row round-trip: every optional field non-null, so a parser that drops or mis-maps one fails here.
   {
     const expense = expenseRow("rt-e", {
@@ -801,6 +814,20 @@ try {
 
     await setCardBillAmount(card.id, 2026, 4, 4500.5);
     await setCardBillAmount(card.id, 2026, 5, 3000);
+    // An installment plan paid off early: bought for 12 months and 50,000, its end capped at May 2026 (an explicit end is kept).
+    const plan = newExpense({
+      ...expenseInput,
+      name: "Laptop",
+      amount: 4166.66,
+      dueDay: 25,
+      notes: "plan",
+      accountId: card.id,
+      installmentMonths: 12,
+      installmentTotal: 50000,
+      endYear: 2026,
+      endMonth: 4,
+    });
+    await writeExpense(plan);
     const loan = await addLoan({
       borrower: "Carla",
       principal: 2000,
@@ -849,6 +876,17 @@ try {
     for (const [key, rows] of Object.entries(held)) {
       assert.deepEqual(parsed[key], rows, `round trip: the parsed ${key} equal the database's rows`);
     }
+    // A5: the installment columns and the capped end survive the real export → strict parser exactly.
+    const planFields = (row) => [row.installmentMonths, row.installmentTotal, row.endYear, row.endMonth];
+    const CAPPED_PLAN = [12, 50000, 2026, 4];
+    assert.deepEqual(planFields(held.expenses.find((e) => e.id === plan.id)), CAPPED_PLAN, "round trip: the seeded plan is stored capped at May 2026 of 12 months");
+    assert.deepEqual(planFields(JSON.parse(text).expenses.find((e) => e.id === plan.id)), CAPPED_PLAN, "round trip: the export file carries installmentMonths, installmentTotal and the capped end");
+    assert.deepEqual(planFields(parsed.expenses.find((e) => e.id === plan.id)), CAPPED_PLAN, "round trip: the strict parser keeps installmentMonths, installmentTotal and the capped end");
+    assert.deepEqual(
+      parsed.expenses.filter((e) => e.id !== plan.id).map((e) => [e.installmentMonths, e.installmentTotal]),
+      [[null, null], [null, null], [null, null]],
+      "round trip: the other expenses carry no plan"
+    );
     assert.deepEqual(
       parsed.transactions.filter((t) => t.isStatementAware).map((t) => [t.kind, t.accountId, t.amount]),
       [["adjust", card.id, 500]],
@@ -888,6 +926,12 @@ try {
     const statementAware = (tables) =>
       tables.account_transactions.filter((row) => row.statement_aware === 1).map((row) => [row.kind, row.account_id, row.amount]);
     assert.deepEqual(statementAware(fresh.tables), [["adjust", card.id, 500]], "round trip: the fresh database flags only the adjust row statement_aware");
+    const freshPlan = fresh.tables.expenses.find((row) => row.id === plan.id);
+    assert.deepEqual(
+      [freshPlan.installment_months, freshPlan.installment_total, freshPlan.end_year, freshPlan.end_month],
+      CAPPED_PLAN,
+      "round trip: the fresh database keeps installment_months, installment_total and the capped end"
+    );
     assert.ok(
       fresh.tables.account_transactions.filter((row) => row.kind !== "adjust").every((row) => row.statement_aware === 0),
       "round trip: every other fresh row has statement_aware 0"
@@ -910,6 +954,18 @@ try {
       freshPhotos.map((name) => fresh.files[resolveLoanPhoto(name)]),
       Object.values(PHOTOS),
       "round trip: the fresh device has both loan photos"
+    );
+    const legacyText = JSON.stringify(
+      v12({
+        expenses: [{ id: "v12-fresh-e", name: "Gym", category: "Health", amount: 900, dueDay: 3, recurrence: "monthly", status: "unpaid", createdAt: CREATED, startYear: 2026, startMonth: 0, endYear: 2026, endMonth: 8 }],
+        categories: ["Health"],
+      })
+    );
+    const legacyFresh = await importIntoFreshDatabase(legacyText, path.join(directory, "fresh-v12"));
+    assert.deepEqual(
+      legacyFresh.tables.expenses.map((row) => [row.installment_months, row.installment_total, row.end_year, row.end_month]),
+      [[null, null, 2026, 8]],
+      "A5: a v12 backup imports into a fresh database with no plan and keeps its end"
     );
   }
 

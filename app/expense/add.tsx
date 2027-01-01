@@ -1,6 +1,7 @@
 import React, { useMemo, useRef } from "react";
 import { maxBy, sumBy } from "@/utils/collections";
 import { round } from "@/utils/round";
+import { leaveAfterSave } from "@/utils/navigation/leaveAfterSave";
 import { isValidAmount } from "@/utils/expenses/isValidAmount";
 import { variableAmountFieldError } from "@/utils/expenses/variableAmountFieldError";
 import { useUpdateEffect } from "@/utils/useUpdateEffect";
@@ -102,13 +103,14 @@ function endOf(expense: Expense | null, fallbackYear: number, fallbackMonth: num
 }
 
 export default function AddExpenseScreen() {
-  const { id, year: yearParam, month: monthParam, type, endPrompt, sms } = useLocalSearchParams<{
+  const { id, year: yearParam, month: monthParam, type, endPrompt, sms, from } = useLocalSearchParams<{
     id?: string;
     year?: string;
     month?: string;
     type?: ExpenseType;
     endPrompt?: string; // "1" from the delete dialog's "Set end month": opens with the end month switched on
     sms?: string; // a bank or e-wallet SMS shared into Recur, read into the form
+    from?: string;
   }>();
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
   const { addExpense, updateExpense, expenses, getMonthAmount, getMonthStatus } = useExpenses();
@@ -360,7 +362,7 @@ export default function AddExpenseScreen() {
       return;
     }
     allowLeave();
-    router.back();
+    leaveAfterSave({ from, isEditing, isRecurring: !isRegular, date: data.paidDate });
     if (!isEditing && !isRegular) {
       try {
         await maybeAskForReminders(data.notes.trim() || data.category);

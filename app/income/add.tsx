@@ -24,6 +24,7 @@ import { overdraftFieldError } from "@/utils/accounts/overdraftFieldError";
 import { useTransferInFlow } from "@/utils/accounts/useTransferInFlow";
 import { loanIncomeRoute } from "@/utils/loans/loanIncomeRoute";
 import { stampPickedDay } from "@/utils/dates/stampPickedDay";
+import { leaveAfterSave } from "@/utils/navigation/leaveAfterSave";
 import { guessAccount } from "@/utils/sms/guessAccount";
 import { parseTransactionSms } from "@/utils/sms/parseTransactionSms";
 import type { AccountTransaction } from "@/types";
@@ -42,7 +43,7 @@ interface IncomeFormValues {
 
 export default function AddIncomeScreen() {
   // sms: a bank or e-wallet SMS shared into Recur, read into the form
-  const { id, sms } = useLocalSearchParams<{ id?: string; sms?: string }>();
+  const { id, sms, from } = useLocalSearchParams<{ id?: string; sms?: string; from?: string }>();
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
   const { accounts, activeAccounts, transactions, isLoading, overdraftError, addIncome, updateIncome, deleteIncome } =
     useAccounts();
@@ -159,7 +160,7 @@ export default function AddIncomeScreen() {
         await addIncome(input);
       }
       allowLeave();
-      router.back();
+      leaveAfterSave({ from, isEditing, isRecurring: false, date: data.receivedAt });
     } catch (error) {
       console.error(error);
       alertFailure("Save failed", error);

@@ -9,6 +9,7 @@ import { colors } from "@/constants/theme";
 import { CASH_ACCOUNT_ID } from "@/constants/accounts";
 import { PREF_REMINDER_TIME, PREF_SETUP_CHECKLIST_DISMISSED } from "@/constants/preferences";
 import { getPreference, setPreference } from "@/db/preferences";
+import { fromHome } from "@/utils/navigation/fromHome";
 
 export interface SetupStep {
   key: string;
@@ -63,7 +64,7 @@ export function useSetupChecklist(): SetupChecklistState {
     {
       key: "bill",
       label: "Add your first recurring bill",
-      href: "/expense/add?type=recurring",
+      href: fromHome("/expense/add?type=recurring"),
       isDone: expenses.some((e) => e.recurrence !== "one-off"),
     },
     {
@@ -142,7 +143,7 @@ export function SetupChecklist({ steps, hasExpenses, onDismiss }: Props) {
       {hasExpenses ? null : (
         <TouchableOpacity
           className="self-start min-h-[44px] justify-center"
-          onPress={() => router.push("/expense/add?type=regular")}
+          onPress={() => router.push(fromHome("/expense/add?type=regular"))}
           accessibilityRole="button"
           accessibilityLabel="Log a one-off expense instead"
         >

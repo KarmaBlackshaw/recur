@@ -73,7 +73,8 @@
           }
         }
       ],
-      "./plugins/withoutFrescoDecoders"
+      "./plugins/withoutFrescoDecoders",
+      "./plugins/withKeepShareIntoScheme"
     ],
     "extra": {
       "router": {},

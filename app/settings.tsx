@@ -6,6 +6,11 @@ import dayjs from "dayjs";
 import { getPreference, setPreference } from '@/db/preferences';
 import { buildSummaryContent, getUnpaidBillReminders, requestPermissions } from '@/utils/notifications';
 import { expenseTitle } from '@/utils/expenseHelpers';
+import { getNotificationPermissionState } from '@/utils/notifications/getNotificationPermissionState';
+import { hasAskedNotificationPermission } from '@/utils/notifications/hasAskedNotificationPermission';
+import { notificationSettingsState } from '@/utils/notifications/notificationSettingsState';
+import { notificationToggleOutcome, type PermissionAnswer } from '@/utils/notifications/notificationToggleOutcome';
+import type { TNotificationPermissionState } from '@/utils/notifications/classifyNotificationPermission';
 import { SchedulableTriggerInputTypes } from 'expo-notifications';
 import { TimePickerSheet, type TimePickerSheetRef } from '@/components/TimePickerSheet';
 import { SpreadsheetExportSheet, type SpreadsheetExportSheetRef } from "@/components/settings/SpreadsheetExportSheet";
@@ -24,6 +29,7 @@ import { useLoans } from "@/context/LoanContext";
 import { useTransferTemplates } from "@/context/TransferTemplateContext";
 import { seedRecurring, seedOneOff, clearRecurring, clearOneOff, seedLoans, clearSeedLoans } from "@/db/seed";
 import {
+  PERMISSION_ASKED_VERSION,
   PREF_LAST_BACKUP_AT,
   PREF_NOTIFICATIONS_ENABLED,
   PREF_NOTIFICATIONS_PERMISSION_ASKED,
@@ -35,10 +41,6 @@ import { PRIVACY_POLICY_URL } from "@/constants/privacyPolicy";
 const version = Constants.expoConfig?.version ?? "—";
 
 const IMPORT_NOTE = "Adds what's missing. Nothing here is overwritten.";
-
-// What turning notifications on got from the system. "blocked" means an earlier firm no: it can't ask again, so
-// only system Settings can allow them.
-type PermissionAnswer = "granted" | "refused" | "blocked";
 
 // "09:00" reads "9:00 AM", the same 12-hour form the picker uses.
 function formatReminderTime(time: string): string {
@@ -71,22 +73,25 @@ export default function SettingsScreen() {
   ];
   const [importing, setImporting] = useState(false);
   const [reminderTime, setReminderTime] = useState('09:00');
-  const [isNotificationsOn, setIsNotificationsOn] = useState(true);
-  const [permissionStatus, setPermissionStatus] = useState<Notifications.PermissionStatus | null>(null);
+  const [isEnabled, setIsEnabled] = useState(false);
+  // Null until read, so neither the switch nor the banner flashes a state the system hasn't confirmed.
+  const [permissionState, setPermissionState] = useState<TNotificationPermissionState | null>(null);
+  // The state before the latest read, so only a change to granted reschedules.
+  const permissionStateRef = useRef<TNotificationPermissionState | null>(null);
+  const [hasAsked, setHasAsked] = useState(false);
   // Set when the system prompt was just answered no, so the banner says why the switch went back off.
   const [wasRefused, setWasRefused] = useState(false);
   // Undefined until read, so the caption doesn't flash "Never backed up".
   const [lastBackupAt, setLastBackupAt] = useState<string | null>();
   const timeSheetRef = useRef<TimePickerSheetRef>(null);
   const spreadsheetSheetRef = useRef<SpreadsheetExportSheetRef>(null);
-  const isPermissionBannerShown = permissionStatus === 'denied' && (isNotificationsOn || wasRefused);
+  const { isSwitchOn, isBannerShown } = notificationSettingsState({ isEnabled, permissionState, hasAsked, wasRefused });
   const reminderTimeLabel = formatReminderTime(reminderTime);
   const lastBackupText = lastBackupAt === undefined ? null : lastBackupCaption(lastBackupAt);
 
-  async function readPermission(): Promise<Notifications.PermissionStatus> {
-    const { status } = await Notifications.getPermissionsAsync();
-    setPermissionStatus(status);
-    return status;
+  function applyPermissionState(state: TNotificationPermissionState) {
+    permissionStateRef.current = state;
+    setPermissionState(state);
   }
 
   // An import can restore these, so they are re-read after one as well as on mount.
@@ -95,9 +100,12 @@ export default function SettingsScreen() {
     if (time) {
       setReminderTime(time);
     }
-    const isEnabled = (await getPreference(PREF_NOTIFICATIONS_ENABLED)) !== 'false';
-    // Nothing can remind before the system has been asked, so the switch reads off until turning it on asks.
-    setIsNotificationsOn(isEnabled && (await readPermission()) !== 'undetermined');
+    const enabled = await getPreference(PREF_NOTIFICATIONS_ENABLED);
+    const asked = await getPreference(PREF_NOTIFICATIONS_PERMISSION_ASKED);
+    setIsEnabled(enabled !== 'false');
+    setHasAsked(hasAskedNotificationPermission(asked, enabled));
+    const state = await getNotificationPermissionState();
+    applyPermissionState(state);
   }
 
   useMount(async () => {
@@ -106,12 +114,22 @@ export default function SettingsScreen() {
   });
 
   // Returning from system Settings brings the app to the foreground without focusing this screen again, so the
-  // permission behind the banner is re-checked on both.
+  // permission behind the switch and banner is re-checked on both. Allowed there, the reminders are scheduled at
+  // once; taken back, the derived switch goes off by itself.
   useFocusEffect(
     useCallback(() => {
       async function recheckPermission() {
-        const { status } = await Notifications.getPermissionsAsync();
-        setPermissionStatus(status);
+        const state = await getNotificationPermissionState();
+        const previousState = permissionStateRef.current;
+        permissionStateRef.current = state;
+        setPermissionState(state);
+        if (state === 'granted') {
+          setWasRefused(false);
+          // Null is the first read, which the context's own foreground reschedule already covers.
+          if (previousState !== null && previousState !== 'granted') {
+            rescheduleNotifications();
+          }
+        }
       }
       recheckPermission();
       const subscription = AppState.addEventListener('change', (state) => {
@@ -120,7 +138,7 @@ export default function SettingsScreen() {
         }
       });
       return () => subscription.remove();
-    }, [])
+    }, [rescheduleNotifications])
   );
 
   async function handleTimeChange(val: string) {
@@ -131,31 +149,31 @@ export default function SettingsScreen() {
 
   // Shows the system prompt while it still can (never asked, or Android's second chance).
   async function askForPermission(): Promise<PermissionAnswer> {
-    const { status, canAskAgain } = await Notifications.getPermissionsAsync();
-    setPermissionStatus(status);
-    if (status === 'granted') {
+    const state = await getNotificationPermissionState();
+    applyPermissionState(state);
+    if (state === 'granted') {
       return 'granted';
     }
-    if (status !== 'undetermined' && !canAskAgain) {
+    if (state === 'blocked') {
       return 'blocked';
     }
     const isGranted = await requestPermissions();
-    await setPreference(PREF_NOTIFICATIONS_PERMISSION_ASKED, 'true');
-    await readPermission();
+    await setPreference(PREF_NOTIFICATIONS_PERMISSION_ASKED, PERMISSION_ASKED_VERSION);
+    setHasAsked(true);
+    const stateAfter = await getNotificationPermissionState();
+    applyPermissionState(stateAfter);
     return isGranted ? 'granted' : 'refused';
   }
 
+  // When the system can't ask any more the preference is still saved as on: the switch reads on only once system
+  // Settings allows them (the banner points there), and returning to the app schedules the reminders.
   async function handleToggleNotifications(isOn: boolean) {
-    setIsNotificationsOn(isOn);
     setWasRefused(false);
-    // A no at the prompt keeps the switch off. When the system can't ask any more, the switch stays on and the
-    // banner points to system Settings, so allowing them there is all it takes.
-    const isRefused = isOn && (await askForPermission()) === 'refused';
-    if (isRefused) {
-      setIsNotificationsOn(false);
-      setWasRefused(true);
-    }
-    await setPreference(PREF_NOTIFICATIONS_ENABLED, isOn && !isRefused ? 'true' : 'false');
+    const answer = isOn ? await askForPermission() : null;
+    const outcome = notificationToggleOutcome(isOn, answer);
+    await setPreference(PREF_NOTIFICATIONS_ENABLED, outcome.enabledPref);
+    setIsEnabled(outcome.isEnabled);
+    setWasRefused(outcome.wasRefused);
     rescheduleNotifications();
   }
 
@@ -392,8 +410,9 @@ export default function SettingsScreen() {
           Notifications
         </AppLabel>
 
-        {isPermissionBannerShown && (
+        {isBannerShown && (
           <View
+            testID="settings-notifications-banner"
             className="rounded-xl px-4 pt-3 mb-3 border border-overdue bg-overdue/[0.08]"
           >
             <AppText variant="caption" className="text-overdue text-xs">
@@ -424,7 +443,7 @@ export default function SettingsScreen() {
               Notifications
             </AppText>
             <AppSwitch
-              value={isNotificationsOn}
+              value={isSwitchOn}
               onValueChange={handleToggleNotifications}
               accessibilityLabel="Notifications"
               testID="settings-notifications-switch"
@@ -434,13 +453,13 @@ export default function SettingsScreen() {
 
           {/* Reminder time row: nothing to time while notifications are off */}
           <TouchableOpacity
-            className={`flex-row items-center px-5 py-4 ${isNotificationsOn ? "" : "opacity-40"}`}
+            className={`flex-row items-center px-5 py-4 ${isSwitchOn ? "" : "opacity-40"}`}
             onPress={() => timeSheetRef.current?.present()}
-            disabled={!isNotificationsOn}
+            disabled={!isSwitchOn}
             accessibilityRole="button"
             accessibilityLabel={`Reminder time, ${reminderTimeLabel}`}
-            accessibilityHint={isNotificationsOn ? undefined : "Turn on notifications to change it"}
-            accessibilityState={{ disabled: !isNotificationsOn }}
+            accessibilityHint={isSwitchOn ? undefined : "Turn on notifications to change it"}
+            accessibilityState={{ disabled: !isSwitchOn }}
           >
             <View
               className="w-8 h-8 rounded-lg items-center justify-center mr-3 bg-primary"

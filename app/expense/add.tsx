@@ -113,7 +113,7 @@ export default function AddExpenseScreen() {
     from?: string;
   }>();
   const shared = useMemo(() => (sms && !id ? parseTransactionSms(sms) : null), [sms, id]);
-  const { addExpense, updateExpense, expenses, getMonthAmount, getMonthStatus } = useExpenses();
+  const { addExpense, updateExpense, expenses, getMonthAmount, getMonthStatus, rescheduleNotifications } = useExpenses();
   const confirmDelete = useDeleteExpense();
   const navigation = useNavigation();
   const now = new Date();
@@ -365,7 +365,7 @@ export default function AddExpenseScreen() {
     leaveAfterSave({ from, isEditing, isRecurring: !isRegular, date: data.paidDate });
     if (!isEditing && !isRegular) {
       try {
-        await maybeAskForReminders(data.notes.trim() || data.category);
+        await maybeAskForReminders(data.notes.trim() || data.category, rescheduleNotifications);
       } catch (e) {
         console.error("Asking for reminders failed", e);
       }

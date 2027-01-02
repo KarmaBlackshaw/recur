@@ -276,7 +276,7 @@ export default function EditAccountScreen() {
     }
     if (input.dueDay != null) {
       try {
-        await maybeAskForReminders(`${input.name} bill`);
+        await maybeAskForReminders(`${input.name} bill`, expenses.rescheduleNotifications);
       } catch (e) {
         console.error("Asking for reminders failed", e);
       }
